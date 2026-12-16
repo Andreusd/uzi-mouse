@@ -897,7 +897,8 @@ impl OverlayRenderer {
             .cloned()
             .unwrap_or_else(|| DesktopLayout::fallback().monitors.remove(0));
 
-        let scale = mon.scale.clamp(1.0, 2.5);
+        // Match Grid's action badge scale, typography, padding, border, and top offset identically
+        let scale = (mon.rect.height / 1080.0).clamp(0.85, 2.5);
         let speed_px = state.base_speed_px_per_sec.round() as i32;
         let speed_tag = match state.speed_mode.as_str() {
             "fast" => " [FAST]",
@@ -906,28 +907,28 @@ impl OverlayRenderer {
         };
         let drag_tag = if state.dragging { " [DRAGGING]" } else { "" };
         let text = format!(
-            "UziMouse [{speed_px} px/s]{speed_tag}{drag_tag}  •  Arrows: Move  •  [ / ]: Speed  •  Space: Click/Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit"
+            "UziMouse  [{speed_px} px/s]{speed_tag}{drag_tag}  •  Arrows: Move  •  [/]: Speed  •  Space: Click/Drag  •  R/M: Click  •  Esc: Exit"
         );
 
-        let font_px = (14.0 * scale).round().clamp(13.0, 32.0) as i32;
+        let font_px = (14.0 * scale).round().clamp(12.0, 28.0) as i32;
         let (tw, th) = self.measure_text(&text, font_px);
-        let pad_x = (16.0 * scale).round() as i32;
-        let pad_y = (8.0 * scale).round() as i32;
+        let pad_x = (14.0 * scale).round() as i32;
+        let pad_y = (7.0 * scale).round() as i32;
         let box_w = tw + pad_x * 2;
         let box_h = th + pad_y * 2;
-        let radius = (10.0 * scale).round() as i32;
-        let border_w = (2.0 * scale).round().max(1.0) as i32;
+        let radius = (8.0 * scale).round() as i32;
+        let border_w = (1.5 * scale).round().max(1.0) as i32;
 
         let border_col = if state.dragging {
             [1.0, 0.63, 0.16, 0.95]
         } else {
-            [0.29, 0.62, 1.0, 0.92]
+            [0.25, 0.62, 1.0, 0.92]
         };
 
         {
             let dib = self.ensure_main_dib(box_w, box_h)?;
             dib.clear();
-            fill_rounded_rect(dib, 0, 0, box_w, box_h, radius, [0.06, 0.08, 0.13, 0.90]);
+            fill_rounded_rect(dib, 0, 0, box_w, box_h, radius, [0.05, 0.07, 0.12, 0.88]);
             stroke_rounded_rect(dib, 0, 0, box_w, box_h, radius, border_w, border_col);
         }
 
@@ -936,12 +937,12 @@ impl OverlayRenderer {
             pad_x,
             pad_y,
             font_px,
-            [1.0, 1.0, 1.0, 0.98],
+            [1.0, 1.0, 1.0, 0.96],
             false,
         );
 
         let px = (mon.rect.x + (mon.rect.width - box_w as f64) * 0.5).round() as i32;
-        let py = (mon.rect.y + 18.0 * scale).round() as i32;
+        let py = (mon.rect.y + 14.0 * scale).round() as i32;
         let dib = self.main_dib.as_ref().unwrap();
         present_layered(hwnd, px, py, dib)
     }

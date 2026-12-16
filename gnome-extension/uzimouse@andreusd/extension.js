@@ -198,20 +198,20 @@ export default class UziMouseOverlayExtension extends Extension {
             : "";
         const dragTag = state.dragging ? " [DRAGGING]" : "";
         this._freePill.set_text(
-          `UziMouse${speedPx}${speedTag}${dragTag}  •  Arrows: Move  •  [ / ]: Speed  •  Space: Click/Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit`
+          `UziMouse ${speedPx}${speedTag}${dragTag}  •  Arrows: Move  •  [/]: Speed  •  Space: Click/Drag  •  R/M: Click  •  Esc: Exit`
         );
 
         const borderColor = state.dragging
           ? "rgba(255, 160, 40, 0.95)"
-          : "rgba(74, 158, 255, 0.9)";
+          : "rgba(64, 158, 255, 0.92)";
         this._freePill.set_style(
-          "background-color: rgba(15, 20, 32, 0.88); " +
+          "background-color: rgba(13, 18, 31, 0.86); " +
             "color: #ffffff; " +
             `border: 1.5px solid ${borderColor}; ` +
-            "border-radius: 10px; " +
-            "padding: 6px 14px; " +
-            "font-size: 13px; " +
-            "font-weight: 600;"
+            "border-radius: 6px; " +
+            "padding: 6px 12px; " +
+            "font-size: 12px; " +
+            "font-weight: 700;"
         );
 
         const monIdx = global.display.get_current_monitor();
@@ -223,7 +223,7 @@ export default class UziMouseOverlayExtension extends Extension {
         );
         const [, natW] = this._freePill.get_preferred_width(-1);
         const px = Math.round(geom.x + (geom.width - natW) / 2);
-        const py = Math.round(geom.y + 18);
+        const py = Math.round(geom.y + 12);
         this._freePill.set_position(px, py);
       }
     } catch (e) {
