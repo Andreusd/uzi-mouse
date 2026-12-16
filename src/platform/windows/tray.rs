@@ -1,6 +1,9 @@
 use crate::config::Config;
+use crate::platform::windows::keyboard::WindowsKeyboardBackend;
+use crate::platform::KeyboardBackend;
 use anyhow::{bail, Context, Result};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::mem::size_of;
 use std::ptr;
@@ -10,9 +13,9 @@ use tracing::{debug, info, warn};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
@@ -22,13 +25,14 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_CHECKED, MF_DISABLED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSEXW,
+    CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    InsertMenuItemW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO, MENUITEMINFOW,
+    MFS_DEFAULT, MFS_DISABLED, MFS_ENABLED, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE,
+    MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, SM_CXSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 // Embed the exact 48x48 PNG tray icons from `icons/` directly into the Windows binary
@@ -45,16 +49,17 @@ const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 const RUN_REG_VALUE: &str = "UziMouse";
 
 // Fixed menu item IDs
-const ID_HEADER: usize = 1001;
-const ID_STATUS: usize = 1002;
-const ID_HINT: usize = 1003;
-const ID_TOGGLE_PAUSE: usize = 1010;
-const ID_TOGGLE_REMOTE: usize = 1011;
-const ID_PIN_DISPLAY: usize = 1012;
-const ID_RESET_PIN: usize = 1013;
-const ID_OPEN_CONFIG: usize = 1020;
-const ID_AUTOSTART: usize = 1021;
-const ID_QUIT: usize = 1030;
+const ID_HEADER: u32 = 1001;
+const ID_STATUS: u32 = 1002;
+const ID_HINT: u32 = 1003;
+const ID_TOGGLE_PAUSE: u32 = 1010;
+const ID_TOGGLE_REMOTE: u32 = 1011;
+const ID_PIN_DISPLAY: u32 = 1012;
+const ID_RESET_PIN: u32 = 1013;
+const ID_VIEW_LOGS: u32 = 1019;
+const ID_OPEN_CONFIG: u32 = 1020;
+const ID_AUTOSTART: u32 = 1021;
+const ID_QUIT: u32 = 1030;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayState {
@@ -76,10 +81,19 @@ impl TrayState {
 
     fn status_label(self) -> &'static str {
         match self {
-            Self::Ready => "    Status: Ready",
-            Self::Grid => "    Status: Grid Mode",
-            Self::Free => "    Status: Free Mode",
-            Self::Paused => "    Status: Paused",
+            Self::Ready => "Status: Ready",
+            Self::Grid => "Status: Grid Mode",
+            Self::Free => "Status: Free Mode",
+            Self::Paused => "Status: Paused",
+        }
+    }
+
+    fn status_icon_key(self) -> MenuIconKey {
+        match self {
+            Self::Ready => MenuIconKey::StatusReady,
+            Self::Grid => MenuIconKey::StatusGrid,
+            Self::Free => MenuIconKey::StatusFree,
+            Self::Paused => MenuIconKey::StatusPaused,
         }
     }
 }
@@ -100,6 +114,67 @@ enum TrayUpdate {
         pin: String,
     },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MenuIconKey {
+    Header,
+    StatusReady,
+    StatusGrid,
+    StatusFree,
+    StatusPaused,
+    Hint,
+    Pause,
+    Resume,
+    RemoteOn,
+    RemoteOff,
+    Pin,
+    ResetPin,
+    Logs,
+    Config,
+    AutostartOn,
+    AutostartOff,
+    Quit,
+}
+
+struct MenuIconCache {
+    size: i32,
+    bitmaps: HashMap<MenuIconKey, HBITMAP>,
+}
+
+impl MenuIconCache {
+    fn new() -> Self {
+        let sm = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let size = if (16..=64).contains(&sm) { sm } else { 24 };
+        Self {
+            size,
+            bitmaps: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: MenuIconKey) -> HBITMAP {
+        if let Some(&hbmp) = self.bitmaps.get(&key) {
+            return hbmp;
+        }
+        let rgba = render_menu_icon_rgba(key, self.size);
+        let hbmp = rgba_to_premultiplied_hbitmap(&rgba, self.size, self.size);
+        if !hbmp.is_null() {
+            self.bitmaps.insert(key, hbmp);
+        }
+        hbmp
+    }
+}
+
+impl Drop for MenuIconCache {
+    fn drop(&mut self) {
+        unsafe {
+            for (_, hbmp) in self.bitmaps.drain() {
+                if !hbmp.is_null() {
+                    DeleteObject(hbmp);
+                }
+            }
+        }
+    }
 }
 
 struct TrayIcons {
@@ -148,6 +223,7 @@ struct TrayThreadState {
     remote_pin: String,
     autostart_enabled: bool,
     icons: TrayIcons,
+    menu_icons: MenuIconCache,
     taskbar_created_msg: u32,
     cmd_tx: Sender<TrayCommand>,
     update_rx: Receiver<TrayUpdate>,
@@ -260,11 +336,35 @@ fn make_nid(hwnd: HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
     nid
 }
 
+/// Opts native Win32 popup menus into Windows 10/11 system Dark/Light Mode (matching UziClaw).
+fn enable_windows_dark_menus() {
+    unsafe {
+        let dll = to_wide("uxtheme.dll");
+        let hmod = LoadLibraryW(dll.as_ptr());
+        if hmod.is_null() {
+            return;
+        }
+        // Ordinal 135: SetPreferredAppMode(AllowDark = 1)
+        if let Some(proc) = GetProcAddress(hmod, 135usize as *const u8) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(proc);
+            let _ = set_mode(1);
+        }
+        // Ordinal 136: FlushMenuThemes()
+        if let Some(proc) = GetProcAddress(hmod, 136usize as *const u8) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(proc);
+            flush();
+        }
+    }
+}
+
 fn run_tray_thread(
     cmd_tx: Sender<TrayCommand>,
     update_rx: Receiver<TrayUpdate>,
     ready_tx: SyncSender<Result<isize>>,
 ) {
+    super::ensure_dpi_awareness();
+    enable_windows_dark_menus();
+
     let icons = match TrayIcons::load_all() {
         Ok(i) => i,
         Err(err) => {
@@ -341,6 +441,7 @@ fn run_tray_thread(
             remote_pin: String::new(),
             autostart_enabled,
             icons,
+            menu_icons: MenuIconCache::new(),
             taskbar_created_msg,
             cmd_tx,
             update_rx,
@@ -438,7 +539,7 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_COMMAND => {
-            let id = (wparam & 0xFFFF) as usize;
+            let id = (wparam & 0xFFFF) as u32;
             handle_menu_command(id);
             0
         }
@@ -448,6 +549,38 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn insert_menu_item(
+    hmenu: HMENU,
+    pos: u32,
+    id: u32,
+    label: &str,
+    state: u32,
+    hbmp: HBITMAP,
+) {
+    let mut wide = to_wide(label);
+    let mut mii: MENUITEMINFOW = std::mem::zeroed();
+    mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
+    mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STRING | MIIM_STATE;
+    mii.fType = MFT_STRING;
+    mii.fState = state;
+    mii.wID = id;
+    mii.dwTypeData = wide.as_mut_ptr();
+    mii.cch = label.encode_utf16().count() as u32;
+    if !hbmp.is_null() {
+        mii.fMask |= MIIM_BITMAP;
+        mii.hbmpItem = hbmp;
+    }
+    InsertMenuItemW(hmenu, pos, 1, &mii);
+}
+
+unsafe fn insert_separator(hmenu: HMENU, pos: u32) {
+    let mut mii: MENUITEMINFOW = std::mem::zeroed();
+    mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
+    mii.fMask = MIIM_FTYPE;
+    mii.fType = MFT_SEPARATOR;
+    InsertMenuItemW(hmenu, pos, 1, &mii);
 }
 
 unsafe fn show_context_menu(hwnd: HWND) {
@@ -463,92 +596,156 @@ unsafe fn show_context_menu(hwnd: HWND) {
         };
         st.autostart_enabled = is_windows_autostart_enabled();
 
-        let disabled = MF_STRING | MF_GRAYED | MF_DISABLED;
+        let mut pos = 0u32;
 
-        AppendMenuW(
+        // 1. Bold header with UziMouse icon (clicking opens live logs, matching UziClaw)
+        let hdr_bmp = st.menu_icons.get(MenuIconKey::Header);
+        insert_menu_item(
             hmenu,
-            disabled,
+            pos,
             ID_HEADER,
-            to_wide("UziMouse - Keyboard & Remote Control").as_ptr(),
+            "UziMouse - Keyboard & Remote Control",
+            MFS_ENABLED | MFS_DEFAULT,
+            hdr_bmp,
         );
-        AppendMenuW(
+        pos += 1;
+
+        // 2. Live status indicator with full-color glowing state dot
+        let status_bmp = st.menu_icons.get(st.state.status_icon_key());
+        insert_menu_item(
             hmenu,
-            disabled,
+            pos,
             ID_STATUS,
-            to_wide(st.state.status_label()).as_ptr(),
+            st.state.status_label(),
+            MFS_DISABLED,
+            status_bmp,
         );
-        AppendMenuW(
+        pos += 1;
+
+        // 3. Quick controls hint with colored keyboard badge
+        let hint_bmp = st.menu_icons.get(MenuIconKey::Hint);
+        insert_menu_item(
             hmenu,
-            disabled,
+            pos,
             ID_HINT,
-            to_wide("    Shift: Grid · Ctrl: Free").as_ptr(),
+            "Shift: Grid  •  Ctrl: Free",
+            MFS_DISABLED,
+            hint_bmp,
         );
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        pos += 1;
 
-        let pause_label = if st.state == TrayState::Paused {
-            "Resume UziMouse"
-        } else {
-            "Pause UziMouse"
-        };
-        AppendMenuW(hmenu, MF_STRING, ID_TOGGLE_PAUSE, to_wide(pause_label).as_ptr());
+        insert_separator(hmenu, pos);
+        pos += 1;
 
-        let remote_label = if st.remote_url.is_empty() {
-            "LAN Remote".to_string()
+        // 4. Pause / Resume with colored amber/emerald icon
+        let (pause_label, pause_key) = if st.state == TrayState::Paused {
+            ("Resume UziMouse", MenuIconKey::Resume)
         } else {
-            format!("LAN Remote ({})", st.remote_url)
+            ("Pause UziMouse", MenuIconKey::Pause)
         };
-        let remote_flags = MF_STRING
-            | if st.remote_enabled {
-                MF_CHECKED
+        let pause_bmp = st.menu_icons.get(pause_key);
+        insert_menu_item(hmenu, pos, ID_TOGGLE_PAUSE, pause_label, MFS_ENABLED, pause_bmp);
+        pos += 1;
+
+        // 5. LAN Remote toggle with colored sky-blue/slate icon
+        let remote_label = if st.remote_enabled {
+            if st.remote_url.is_empty() {
+                "LAN Remote: ON".to_string()
             } else {
-                MF_UNCHECKED
-            };
-        AppendMenuW(
+                format!("LAN Remote ({})", st.remote_url)
+            }
+        } else {
+            "LAN Remote: OFF".to_string()
+        };
+        let remote_bmp = st.menu_icons.get(if st.remote_enabled {
+            MenuIconKey::RemoteOn
+        } else {
+            MenuIconKey::RemoteOff
+        });
+        insert_menu_item(
             hmenu,
-            remote_flags,
+            pos,
             ID_TOGGLE_REMOTE,
-            to_wide(&remote_label).as_ptr(),
+            &remote_label,
+            MFS_ENABLED,
+            remote_bmp,
         );
+        pos += 1;
 
-        if !st.remote_pin.is_empty() {
-            AppendMenuW(
+        // 6. Pairing PIN (click to copy!) & Reset PIN (shown while LAN Remote is enabled)
+        if st.remote_enabled && !st.remote_pin.is_empty() {
+            let pin_bmp = st.menu_icons.get(MenuIconKey::Pin);
+            insert_menu_item(
                 hmenu,
-                disabled,
+                pos,
                 ID_PIN_DISPLAY,
-                to_wide(&format!("Pairing PIN: {}", st.remote_pin)).as_ptr(),
+                &format!("Pairing PIN: {}  (Click to Copy)", st.remote_pin),
+                MFS_ENABLED,
+                pin_bmp,
             );
-            AppendMenuW(
+            pos += 1;
+
+            let reset_bmp = st.menu_icons.get(MenuIconKey::ResetPin);
+            insert_menu_item(
                 hmenu,
-                MF_STRING,
+                pos,
                 ID_RESET_PIN,
-                to_wide("Reset Pairing PIN (Revoke Devices)").as_ptr(),
+                "Reset Pairing PIN (Revoke Devices)",
+                MFS_ENABLED,
+                reset_bmp,
             );
+            pos += 1;
         }
 
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        insert_separator(hmenu, pos);
+        pos += 1;
 
-        AppendMenuW(
+        // 7. View Live Logs (Terminal) — sky-blue terminal icon (matches UziClaw)
+        let logs_bmp = st.menu_icons.get(MenuIconKey::Logs);
+        insert_menu_item(
             hmenu,
-            MF_STRING,
+            pos,
+            ID_VIEW_LOGS,
+            "View Live Logs (Terminal)",
+            MFS_ENABLED,
+            logs_bmp,
+        );
+        pos += 1;
+
+        // 8. Edit Configuration — orange sliders icon (matches UziClaw)
+        let cfg_bmp = st.menu_icons.get(MenuIconKey::Config);
+        insert_menu_item(
+            hmenu,
+            pos,
             ID_OPEN_CONFIG,
-            to_wide("Open Config (config.toml)").as_ptr(),
+            "Edit Configuration (config.toml)",
+            MFS_ENABLED,
+            cfg_bmp,
         );
+        pos += 1;
 
-        let autostart_flags = MF_STRING
-            | if st.autostart_enabled {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-        AppendMenuW(
+        // 9. Start with Windows — emerald checkmark box / slate outline (matches UziClaw)
+        let auto_bmp = st.menu_icons.get(if st.autostart_enabled {
+            MenuIconKey::AutostartOn
+        } else {
+            MenuIconKey::AutostartOff
+        });
+        insert_menu_item(
             hmenu,
-            autostart_flags,
+            pos,
             ID_AUTOSTART,
-            to_wide("Start with Windows").as_ptr(),
+            "Start with Windows",
+            MFS_ENABLED,
+            auto_bmp,
         );
+        pos += 1;
 
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-        AppendMenuW(hmenu, MF_STRING, ID_QUIT, to_wide("Quit").as_ptr());
+        insert_separator(hmenu, pos);
+        pos += 1;
+
+        // 10. Stop UziMouse — red power icon (matches UziClaw)
+        let quit_bmp = st.menu_icons.get(MenuIconKey::Quit);
+        insert_menu_item(hmenu, pos, ID_QUIT, "Stop UziMouse", MFS_ENABLED, quit_bmp);
     });
 
     let mut pt = POINT { x: 0, y: 0 };
@@ -567,8 +764,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
     DestroyMenu(hmenu);
 }
 
-fn handle_menu_command(id: usize) {
+fn handle_menu_command(id: u32) {
     match id {
+        ID_HEADER | ID_VIEW_LOGS => {
+            open_live_logs();
+        }
         ID_TOGGLE_PAUSE => {
             TRAY_STATE.with(|slot| {
                 if let Some(st) = slot.borrow().as_ref() {
@@ -582,6 +782,23 @@ fn handle_menu_command(id: usize) {
                     let _ = st.cmd_tx.send(TrayCommand::ToggleRemote);
                 }
             });
+        }
+        ID_PIN_DISPLAY => {
+            let pin = TRAY_STATE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|st| st.remote_pin.clone())
+                    .unwrap_or_default()
+            });
+            if !pin.is_empty() {
+                if let Ok(mut kbd) = WindowsKeyboardBackend::new() {
+                    if let Err(err) = kbd.set_clipboard(&pin) {
+                        warn!("Failed to copy Pairing PIN to clipboard: {err:#}");
+                    } else {
+                        info!("Copied LAN Remote Pairing PIN to clipboard.");
+                    }
+                }
+            }
         }
         ID_RESET_PIN => {
             TRAY_STATE.with(|slot| {
@@ -609,6 +826,31 @@ fn handle_menu_command(id: usize) {
             });
         }
         _ => {}
+    }
+}
+
+fn open_live_logs() {
+    let log_path = Config::log_path();
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !log_path.exists() {
+        let _ = std::fs::write(&log_path, b"");
+    }
+
+    let path_str = log_path.to_string_lossy();
+    let escaped = path_str.replace('\'', "''");
+    let ps_cmd = format!(
+        "$Host.UI.RawUI.WindowTitle = 'UziMouse Live Logs'; \
+         Write-Host '=== UziMouse Live Logs ({escaped}) ===' -ForegroundColor Cyan; \
+         Get-Content -LiteralPath '{escaped}' -Tail 50 -Wait"
+    );
+
+    if let Err(err) = std::process::Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoExit", "-Command", &ps_cmd])
+        .spawn()
+    {
+        warn!("Failed to open live logs terminal: {err}");
     }
 }
 
@@ -677,7 +919,7 @@ pub fn set_windows_autostart(enable: bool) -> bool {
 
         if enable {
             if let Ok(exe) = std::env::current_exe() {
-                let cmd = format!("\"{}\" run --hide-console", exe.display());
+                let cmd = format!("\"{}\"", exe.display());
                 let data = to_wide(&cmd);
                 let byte_len = (data.len() * size_of::<u16>()) as u32;
                 let rc = RegSetValueExW(
@@ -705,6 +947,570 @@ pub fn set_windows_autostart(enable: bool) -> bool {
     }
 
     is_windows_autostart_enabled()
+}
+
+// ============================================================================
+// 4x Supersampled Full-Color Win32 Menu Icon Renderer (matches UziClaw style)
+// ============================================================================
+
+struct Canvas {
+    size: i32,
+    /// Straight-alpha RGBA bytes
+    data: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(size: i32) -> Self {
+        Self {
+            size,
+            data: vec![0u8; (size * size * 4) as usize],
+        }
+    }
+
+    #[inline]
+    fn blend_px(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.size || y >= self.size || rgba[3] == 0 {
+            return;
+        }
+        let idx = ((y * self.size + x) * 4) as usize;
+        let sa = rgba[3] as f32 / 255.0;
+        let da = self.data[idx + 3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.0 {
+            return;
+        }
+        for c in 0..3 {
+            let sc = rgba[c] as f32;
+            let dc = self.data[idx + c] as f32;
+            let oc = (sc * sa + dc * da * (1.0 - sa)) / out_a;
+            self.data[idx + c] = oc.round().clamp(0.0, 255.0) as u8;
+        }
+        self.data[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, rgba: [u8; 4]) {
+        let r2 = r * r;
+        let x0 = (cx - r - 1.0).floor().max(0.0) as i32;
+        let y0 = (cy - r - 1.0).floor().max(0.0) as i32;
+        let x1 = (cx + r + 1.0).ceil().min((self.size - 1) as f32) as i32;
+        let y1 = (cy + r + 1.0).ceil().min((self.size - 1) as f32) as i32;
+        for y in y0..=y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - cx;
+                if dx * dx + dy * dy <= r2 {
+                    self.blend_px(x, y, rgba);
+                }
+            }
+        }
+    }
+
+    fn stroke_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        thickness: f32,
+        start_deg: f32,
+        end_deg: f32,
+        rgba: [u8; 4],
+    ) {
+        let half = thickness * 0.5;
+        let r_in = (r - half).max(0.0);
+        let r_out = r + half;
+        let r_in2 = r_in * r_in;
+        let r_out2 = r_out * r_out;
+        let x0 = (cx - r_out - 1.0).floor().max(0.0) as i32;
+        let y0 = (cy - r_out - 1.0).floor().max(0.0) as i32;
+        let x1 = (cx + r_out + 1.0).ceil().min((self.size - 1) as f32) as i32;
+        let y1 = (cy + r_out + 1.0).ceil().min((self.size - 1) as f32) as i32;
+
+        for y in y0..=y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let d2 = dx * dx + dy * dy;
+                if d2 < r_in2 || d2 > r_out2 {
+                    continue;
+                }
+                // Angle in degrees [0..360), 0 = right, 90 = down
+                let mut deg = dy.atan2(dx).to_degrees();
+                while deg < start_deg {
+                    deg += 360.0;
+                }
+                if deg <= end_deg {
+                    self.blend_px(x, y, rgba);
+                }
+            }
+        }
+        // Round endcaps
+        for deg in [start_deg, end_deg] {
+            let rad = deg.to_radians();
+            self.fill_circle(cx + r * rad.cos(), cy + r * rad.sin(), half, rgba);
+        }
+    }
+
+    fn fill_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        rgba: [u8; 4],
+    ) {
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.size as f32) as i32;
+        let y1 = (y + h).ceil().min(self.size as f32) as i32;
+        for py in y0..y1 {
+            let ly = py as f32 + 0.5 - y;
+            for px in x0..x1 {
+                let lx = px as f32 + 0.5 - x;
+                if inside_rrect(lx, ly, w, h, r) {
+                    self.blend_px(px, py, rgba);
+                }
+            }
+        }
+    }
+
+    fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        thick: f32,
+        rgba: [u8; 4],
+    ) {
+        let r_out = radius.min(w * 0.5).min(h * 0.5);
+        let r_in = (r_out - thick).max(0.0);
+        let iw = (w - 2.0 * thick).max(0.0);
+        let ih = (h - 2.0 * thick).max(0.0);
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.size as f32) as i32;
+        let y1 = (y + h).ceil().min(self.size as f32) as i32;
+        for py in y0..y1 {
+            let ly = py as f32 + 0.5 - y;
+            for px in x0..x1 {
+                let lx = px as f32 + 0.5 - x;
+                if inside_rrect(lx, ly, w, h, r_out)
+                    && !inside_rrect(lx - thick, ly - thick, iw, ih, r_in)
+                {
+                    self.blend_px(px, py, rgba);
+                }
+            }
+        }
+    }
+
+    fn draw_capsule(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgba: [u8; 4]) {
+        let r = width * 0.5;
+        let r2 = r * r;
+        let min_x = (x0.min(x1) - r - 1.0).floor().max(0.0) as i32;
+        let min_y = (y0.min(y1) - r - 1.0).floor().max(0.0) as i32;
+        let max_x = (x0.max(x1) + r + 1.0).ceil().min((self.size - 1) as f32) as i32;
+        let max_y = (y0.max(y1) + r + 1.0).ceil().min((self.size - 1) as f32) as i32;
+        let vx = x1 - x0;
+        let vy = y1 - y0;
+        let len2 = (vx * vx + vy * vy).max(1e-6);
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                let t = (((fx - x0) * vx + (fy - y0) * vy) / len2).clamp(0.0, 1.0);
+                let cx = x0 + t * vx;
+                let cy = y0 + t * vy;
+                let dx = fx - cx;
+                let dy = fy - cy;
+                if dx * dx + dy * dy <= r2 {
+                    self.blend_px(px, py, rgba);
+                }
+            }
+        }
+    }
+
+    fn fill_triangle(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), rgba: [u8; 4]) {
+        let min_x = p0.0.min(p1.0).min(p2.0).floor().max(0.0) as i32;
+        let min_y = p0.1.min(p1.1).min(p2.1).floor().max(0.0) as i32;
+        let max_x = p0
+            .0
+            .max(p1.0)
+            .max(p2.0)
+            .ceil()
+            .min((self.size - 1) as f32) as i32;
+        let max_y = p0
+            .1
+            .max(p1.1)
+            .max(p2.1)
+            .ceil()
+            .min((self.size - 1) as f32) as i32;
+        let area = edge_fn(p0, p1, p2);
+        if area.abs() < 1e-5 {
+            return;
+        }
+        let sign = area.signum();
+        for py in min_y..=max_y {
+            let p = (0.0, py as f32 + 0.5);
+            for px in min_x..=max_x {
+                let pt = (px as f32 + 0.5, p.1);
+                if edge_fn(p0, p1, pt) * sign >= 0.0
+                    && edge_fn(p1, p2, pt) * sign >= 0.0
+                    && edge_fn(p2, p0, pt) * sign >= 0.0
+                {
+                    self.blend_px(px, py, rgba);
+                }
+            }
+        }
+    }
+
+    fn downsample(&self, target: i32) -> Vec<u8> {
+        let factor = (self.size / target).max(1);
+        let mut out = vec![0u8; (target * target * 4) as usize];
+        let area = (factor * factor) as f32;
+        for ty in 0..target {
+            for tx in 0..target {
+                let mut r_acc = 0.0f32;
+                let mut g_acc = 0.0f32;
+                let mut b_acc = 0.0f32;
+                let mut a_acc = 0.0f32;
+                for sy in 0..factor {
+                    let y = ty * factor + sy;
+                    for sx in 0..factor {
+                        let x = tx * factor + sx;
+                        let idx = ((y * self.size + x) * 4) as usize;
+                        let a = self.data[idx + 3] as f32 / 255.0;
+                        r_acc += self.data[idx] as f32 * a;
+                        g_acc += self.data[idx + 1] as f32 * a;
+                        b_acc += self.data[idx + 2] as f32 * a;
+                        a_acc += a;
+                    }
+                }
+                let oidx = ((ty * target + tx) * 4) as usize;
+                let avg_a = a_acc / area;
+                if a_acc > 1e-5 {
+                    out[oidx] = (r_acc / a_acc).round().clamp(0.0, 255.0) as u8;
+                    out[oidx + 1] = (g_acc / a_acc).round().clamp(0.0, 255.0) as u8;
+                    out[oidx + 2] = (b_acc / a_acc).round().clamp(0.0, 255.0) as u8;
+                    out[oidx + 3] = (avg_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+}
+
+#[inline]
+fn inside_rrect(lx: f32, ly: f32, w: f32, h: f32, r: f32) -> bool {
+    if lx < 0.0 || ly < 0.0 || lx > w || ly > h {
+        return false;
+    }
+    let cx = if lx < r {
+        r
+    } else if lx > w - r {
+        w - r
+    } else {
+        return true;
+    };
+    let cy = if ly < r {
+        r
+    } else if ly > h - r {
+        h - r
+    } else {
+        return true;
+    };
+    let dx = lx - cx;
+    let dy = ly - cy;
+    dx * dx + dy * dy <= r * r
+}
+
+#[inline]
+fn edge_fn(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    (c.0 - a.0) * (b.1 - a.1) - (c.1 - a.1) * (b.0 - a.0)
+}
+
+fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
+    let scale = 4;
+    let s = target_size * scale;
+    let sf = s as f32;
+    let cx = sf * 0.5;
+    let cy = sf * 0.5;
+    let pad = sf * 0.10;
+    let stroke = (sf * 0.095).max(3.5);
+    let mut c = Canvas::new(s);
+
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    match key {
+        MenuIconKey::Header => {
+            // Crisp UziMouse app badge (matches icons/uzimouse.ico & web/icon.svg)
+            let p = sf * 0.04;
+            c.fill_rounded_rect(p, p, sf - 2.0 * p, sf - 2.0 * p, sf * 0.22, [13, 17, 24, 255]);
+            c.stroke_rounded_rect(
+                p,
+                p,
+                sf - 2.0 * p,
+                sf - 2.0 * p,
+                sf * 0.22,
+                sf * 0.04,
+                [43, 132, 255, 160],
+            );
+            let mw = sf * 0.46;
+            let mh = sf * 0.72;
+            c.fill_rounded_rect(
+                cx - mw * 0.5,
+                cy - mh * 0.5,
+                mw,
+                mh,
+                mw * 0.48,
+                [216, 225, 240, 255],
+            );
+            // Horizontal button divider + vertical split
+            let div_y = cy - mh * 0.05;
+            c.draw_capsule(
+                cx - mw * 0.44,
+                div_y,
+                cx + mw * 0.44,
+                div_y,
+                sf * 0.045,
+                [24, 32, 48, 255],
+            );
+            c.draw_capsule(cx, cy - mh * 0.46, cx, div_y, sf * 0.045, [24, 32, 48, 255]);
+            // Vivid blue scroll wheel
+            c.draw_capsule(
+                cx,
+                cy - mh * 0.30,
+                cx,
+                cy - mh * 0.16,
+                sf * 0.10,
+                [43, 132, 255, 255],
+            );
+        }
+        MenuIconKey::StatusReady => {
+            // Glowing emerald dot (exact UziClaw status_idle)
+            c.fill_circle(cx, cy, sf * 0.36, [34, 197, 94, 75]);
+            c.fill_circle(cx, cy, sf * 0.25, [34, 197, 94, 255]);
+        }
+        MenuIconKey::StatusGrid => {
+            // Glowing vivid blue dot
+            c.fill_circle(cx, cy, sf * 0.36, [59, 130, 246, 85]);
+            c.fill_circle(cx, cy, sf * 0.25, [59, 130, 246, 255]);
+        }
+        MenuIconKey::StatusFree => {
+            // Glowing vivid amber dot
+            c.fill_circle(cx, cy, sf * 0.36, [245, 158, 11, 85]);
+            c.fill_circle(cx, cy, sf * 0.25, [245, 158, 11, 255]);
+        }
+        MenuIconKey::StatusPaused => {
+            c.fill_circle(cx, cy, sf * 0.38, [148, 163, 184, 255]);
+            let bw = sf * 0.11;
+            let bh = sf * 0.34;
+            c.fill_rounded_rect(cx - sf * 0.14, cy - bh * 0.5, bw, bh, bw * 0.4, WHITE);
+            c.fill_rounded_rect(cx + sf * 0.03, cy - bh * 0.5, bw, bh, bw * 0.4, WHITE);
+        }
+        MenuIconKey::Hint => {
+            // Indigo keyboard badge with keycaps
+            c.fill_rounded_rect(
+                pad,
+                sf * 0.18,
+                sf - 2.0 * pad,
+                sf * 0.64,
+                sf * 0.14,
+                [99, 102, 241, 255],
+            );
+            let kw = sf * 0.11;
+            let kh = sf * 0.11;
+            for col in 0..4 {
+                let kx = sf * (0.21 + col as f32 * 0.16);
+                c.fill_rounded_rect(kx, sf * 0.31, kw, kh, sf * 0.025, WHITE);
+            }
+            c.fill_rounded_rect(sf * 0.26, sf * 0.54, sf * 0.48, sf * 0.11, sf * 0.035, WHITE);
+        }
+        MenuIconKey::Pause => {
+            // Amber circle with crisp white pause bars
+            c.fill_circle(cx, cy, sf * 0.40, [245, 158, 11, 255]);
+            let bw = sf * 0.12;
+            let bh = sf * 0.38;
+            c.fill_rounded_rect(cx - sf * 0.16, cy - bh * 0.5, bw, bh, bw * 0.4, WHITE);
+            c.fill_rounded_rect(cx + sf * 0.04, cy - bh * 0.5, bw, bh, bw * 0.4, WHITE);
+        }
+        MenuIconKey::Resume => {
+            // Emerald circle with white play triangle
+            c.fill_circle(cx, cy, sf * 0.40, [34, 197, 94, 255]);
+            c.fill_triangle(
+                (sf * 0.40, sf * 0.30),
+                (sf * 0.40, sf * 0.70),
+                (sf * 0.72, sf * 0.50),
+                WHITE,
+            );
+        }
+        MenuIconKey::RemoteOn => {
+            // Vivid sky-blue circle with crisp white Wi-Fi signal waves
+            c.fill_circle(cx, cy, sf * 0.41, [14, 165, 233, 255]);
+            let wy = sf * 0.67;
+            c.fill_circle(cx, wy, sf * 0.065, WHITE);
+            c.stroke_arc(cx, wy, sf * 0.17, sf * 0.065, 225.0, 315.0, WHITE);
+            c.stroke_arc(cx, wy, sf * 0.30, sf * 0.065, 225.0, 315.0, WHITE);
+        }
+        MenuIconKey::RemoteOff => {
+            // Muted slate ring with subtle Wi-Fi signal
+            let slate = [148, 163, 184, 235];
+            c.stroke_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.40,
+                sf * 0.075,
+                slate,
+            );
+            let wy = sf * 0.66;
+            c.fill_circle(cx, wy, sf * 0.055, slate);
+            c.stroke_arc(cx, wy, sf * 0.16, sf * 0.06, 225.0, 315.0, slate);
+            c.stroke_arc(cx, wy, sf * 0.27, sf * 0.06, 225.0, 315.0, slate);
+        }
+        MenuIconKey::Pin => {
+            // Warm gold rounded badge with crisp white key silhouette
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.22,
+                [234, 179, 8, 255],
+            );
+            // Key ring + shaft + teeth
+            c.stroke_arc(sf * 0.36, cy, sf * 0.12, sf * 0.07, 0.0, 359.0, WHITE);
+            c.draw_capsule(sf * 0.48, cy, sf * 0.74, cy, sf * 0.08, WHITE);
+            c.draw_capsule(sf * 0.63, cy, sf * 0.63, sf * 0.62, sf * 0.07, WHITE);
+            c.draw_capsule(sf * 0.73, cy, sf * 0.73, sf * 0.60, sf * 0.07, WHITE);
+        }
+        MenuIconKey::ResetPin => {
+            // Vivid blue circular refresh arrow (exact UziClaw restart icon)
+            let blue = [59, 130, 246, 255];
+            c.stroke_arc(cx, cy, sf * 0.33, stroke, 35.0, 315.0, blue);
+            c.fill_triangle(
+                (sf * 0.82, sf * 0.15),
+                (sf * 0.84, sf * 0.41),
+                (sf * 0.58, sf * 0.34),
+                blue,
+            );
+        }
+        MenuIconKey::Logs => {
+            // Sky-blue terminal with white ">_" prompt (exact UziClaw logs icon)
+            c.fill_rounded_rect(
+                pad,
+                sf * 0.14,
+                sf - 2.0 * pad,
+                sf * 0.72,
+                sf * 0.15,
+                [14, 165, 233, 255],
+            );
+            let lw = (sf * 0.08).max(3.0);
+            c.draw_capsule(sf * 0.27, sf * 0.36, sf * 0.44, sf * 0.50, lw, WHITE);
+            c.draw_capsule(sf * 0.44, sf * 0.50, sf * 0.27, sf * 0.64, lw, WHITE);
+            c.draw_capsule(sf * 0.52, sf * 0.64, sf * 0.74, sf * 0.64, lw, WHITE);
+        }
+        MenuIconKey::Config => {
+            // Vivid orange rounded square with white sliders (exact UziClaw config icon)
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [249, 115, 22, 255],
+            );
+            let lw = (sf * 0.07).max(2.8);
+            let track = [255, 255, 255, 220];
+            for (yf, kf) in [(0.35f32, 0.40f32), (0.65f32, 0.62f32)] {
+                let y = sf * yf;
+                c.draw_capsule(sf * 0.26, y, sf * 0.74, y, lw, track);
+                c.fill_circle(sf * kf, y, sf * 0.095, WHITE);
+            }
+        }
+        MenuIconKey::AutostartOn => {
+            // Emerald rounded square with white checkmark (exact UziClaw autostart_on)
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [34, 197, 94, 255],
+            );
+            let cw = (sf * 0.11).max(3.5);
+            c.draw_capsule(sf * 0.27, sf * 0.53, sf * 0.43, sf * 0.69, cw, WHITE);
+            c.draw_capsule(sf * 0.43, sf * 0.69, sf * 0.74, sf * 0.34, cw, WHITE);
+        }
+        MenuIconKey::AutostartOff => {
+            // Muted slate rounded outline (exact UziClaw autostart_off)
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [148, 163, 184, 30],
+            );
+            c.stroke_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                (sf * 0.08).max(3.0),
+                [148, 163, 184, 225],
+            );
+        }
+        MenuIconKey::Quit => {
+            // Vibrant red power symbol (exact UziClaw quit icon)
+            let red = [239, 68, 68, 255];
+            c.stroke_arc(cx, sf * 0.52, sf * 0.31, stroke, -55.0, 235.0, red);
+            c.draw_capsule(cx, sf * 0.14, cx, sf * 0.49, stroke, red);
+        }
+    }
+
+    c.downsample(target_size)
+}
+
+/// Converts straight-alpha RGBA bytes into a 32-bit premultiplied BGRA top-down Win32 `HBITMAP`
+/// (required for smooth alpha transparency in native Win32 `HMENU` items).
+fn rgba_to_premultiplied_hbitmap(rgba: &[u8], w: i32, h: i32) -> HBITMAP {
+    unsafe {
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // Top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits: *mut std::ffi::c_void = ptr::null_mut();
+        let hbmp = CreateDIBSection(
+            ptr::null_mut(),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            ptr::null_mut(),
+            0,
+        );
+        if hbmp.is_null() || bits.is_null() {
+            return ptr::null_mut();
+        }
+
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        for (src, d) in rgba.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let a = src[3] as u32;
+            d[0] = ((src[2] as u32 * a + 127) / 255) as u8; // Premultiplied B
+            d[1] = ((src[1] as u32 * a + 127) / 255) as u8; // Premultiplied G
+            d[2] = ((src[0] as u32 * a + 127) / 255) as u8; // Premultiplied R
+            d[3] = a as u8; // A
+        }
+        hbmp
+    }
 }
 
 /// Decodes a 32-bit RGBA PNG (e.g., 48x48 tray icon from `icons/`) into a Win32 ARGB `HICON`.

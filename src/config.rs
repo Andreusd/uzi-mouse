@@ -222,6 +222,11 @@ impl Config {
         Self::config_dir().join("config.toml")
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn log_path() -> PathBuf {
+        Self::config_dir().join("uzimouse.log")
+    }
+
     pub fn load_or_default(path: Option<&Path>) -> Result<Self> {
         let target = path
             .map(PathBuf::from)
@@ -251,5 +256,46 @@ impl Config {
         fs::write(&target, content)
             .with_context(|| format!("Failed to write {}", target.display()))?;
         Ok(target)
+    }
+
+    /// Persists `[remote] enabled = <bool>` into `config.toml` so tray toggles survive restarts.
+    pub fn save_remote_enabled(path: Option<&Path>, enabled: bool) -> Result<PathBuf> {
+        let target = path
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::default_path);
+        let mut cfg = Self::load_or_default(Some(&target))?;
+        cfg.remote.enabled = enabled;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create {}", parent.display()))?;
+        }
+        let content = toml::to_string_pretty(&cfg)?;
+        fs::write(&target, content)
+            .with_context(|| format!("Failed to write {}", target.display()))?;
+        Ok(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_remote_enabled_in_config_file() {
+        let path = std::env::temp_dir().join(format!(
+            "uzimouse_cfg_test_{}.toml",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+
+        Config::save_remote_enabled(Some(&path), false).expect("save disabled");
+        let loaded = Config::load_or_default(Some(&path)).expect("reload");
+        assert!(!loaded.remote.enabled);
+
+        Config::save_remote_enabled(Some(&path), true).expect("save enabled");
+        let loaded = Config::load_or_default(Some(&path)).expect("reload");
+        assert!(loaded.remote.enabled);
+
+        let _ = fs::remove_file(&path);
     }
 }

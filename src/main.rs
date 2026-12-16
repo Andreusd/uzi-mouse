@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 mod config;
 mod core;
 mod platform;
@@ -71,34 +73,127 @@ impl<M: MouseBackend> MouseBackend for SharedMouse<M> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .without_time()
-        .init();
+    #[cfg(target_os = "windows")]
+    attach_parent_console_if_needed();
 
     let cli = Cli::parse();
     let cfg_path = cli.config.as_deref();
 
     match cli.command.unwrap_or(Commands::Run { hide_console: false }) {
         Commands::Run { hide_console } => {
-            #[cfg(target_os = "windows")]
-            if hide_console {
-                hide_windows_console();
-            }
-            #[cfg(not(target_os = "windows"))]
             let _ = hide_console;
+            init_logging(true);
             run_daemon(cfg_path)
         }
-        Commands::Check => run_check(cfg_path),
+        Commands::Check => {
+            init_logging(false);
+            run_check(cfg_path)
+        }
         Commands::InitConfig { force } => {
+            init_logging(false);
             let path = Config::write_default(cfg_path, force)?;
             println!("Config ready at: {}", path.display());
             Ok(())
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_needed() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        // Only attach when stdout isn't already redirected to a pipe/file.
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct FileAndStderrWriter {
+    file: Arc<Mutex<std::fs::File>>,
+}
+
+#[cfg(target_os = "windows")]
+struct FileAndStderrGuard {
+    file: Arc<Mutex<std::fs::File>>,
+}
+
+#[cfg(target_os = "windows")]
+impl std::io::Write for FileAndStderrGuard {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.write_all(buf);
+            let _ = f.flush();
+        }
+        let _ = std::io::stderr().write_all(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.flush();
+        }
+        let _ = std::io::stderr().flush();
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileAndStderrWriter {
+    type Writer = FileAndStderrGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        FileAndStderrGuard {
+            file: Arc::clone(&self.file),
+        }
+    }
+}
+
+fn init_logging(daemon_mode: bool) {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    #[cfg(target_os = "windows")]
+    if daemon_mode {
+        let log_path = Config::log_path();
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Keep log file bounded (reset on startup if > 1 MB)
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len() > 1_048_576 {
+                let _ = std::fs::write(&log_path, b"");
+            }
+        }
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let writer = FileAndStderrWriter {
+                file: Arc::new(Mutex::new(file)),
+            };
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(writer)
+                .init();
+            return;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = daemon_mode;
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .without_time()
+        .init();
 }
 
 #[cfg(target_os = "linux")]
@@ -286,6 +381,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                     TrayCommand::ToggleRemote => {
                         if let Some(mut srv) = remote_server.take() {
                             srv.stop();
+                            if let Err(err) = Config::save_remote_enabled(cfg_path, false) {
+                                warn!("Failed to persist remote.enabled=false: {err:#}");
+                            }
                             t.set_remote_status(false, lan_label.clone(), current_pin_display());
                         } else {
                             match RemoteServerHandle::start(
@@ -296,6 +394,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                                 Ok(srv) => {
                                     let _ = srv.url();
                                     remote_server = Some(srv);
+                                    if let Err(err) = Config::save_remote_enabled(cfg_path, true) {
+                                        warn!("Failed to persist remote.enabled=true: {err:#}");
+                                    }
                                     t.set_remote_status(
                                         true,
                                         lan_label.clone(),
@@ -539,18 +640,6 @@ fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn hide_windows_console() {
-    use windows_sys::Win32::System::Console::GetConsoleWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-    unsafe {
-        let hwnd = GetConsoleWindow();
-        if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_HIDE);
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     use platform::windows::ensure_dpi_awareness;
     use platform::windows::input::WinInputHandle;
@@ -730,6 +819,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                     TrayCommand::ToggleRemote => {
                         if let Some(mut srv) = remote_server.take() {
                             srv.stop();
+                            if let Err(err) = Config::save_remote_enabled(cfg_path, false) {
+                                warn!("Failed to persist remote.enabled=false: {err:#}");
+                            }
                             t.set_remote_status(false, lan_label.clone(), current_pin_display());
                         } else {
                             match RemoteServerHandle::start(
@@ -740,6 +832,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                                 Ok(srv) => {
                                     let _ = srv.url();
                                     remote_server = Some(srv);
+                                    if let Err(err) = Config::save_remote_enabled(cfg_path, true) {
+                                        warn!("Failed to persist remote.enabled=true: {err:#}");
+                                    }
                                     t.set_remote_status(
                                         true,
                                         lan_label.clone(),

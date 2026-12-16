@@ -58,12 +58,12 @@ if ([string]::IsNullOrWhiteSpace($UserPath)) {
 }
 
 Write-Host "==> Creating default config (if not present)..." -ForegroundColor Cyan
-& $BinDest init-config
+& $BinDest init-config | Out-Host
 
 if ($Autostart) {
     Write-Host "==> Enabling Start with Windows (HKCU Run)..." -ForegroundColor Cyan
     $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-    Set-ItemProperty -Path $RunKey -Name "UziMouse" -Value "`"$BinDest`" run --hide-console"
+    Set-ItemProperty -Path $RunKey -Name "UziMouse" -Value "`"$BinDest`""
 }
 
 if ($AddFirewallRule) {
@@ -90,10 +90,10 @@ if ($AddFirewallRule) {
 
 Write-Host ""
 Write-Host "==> Running diagnostics:" -ForegroundColor Cyan
-& $BinDest check
+& $BinDest check | Out-Host
 
 if ($StartNow) {
     Write-Host ""
     Write-Host "==> Starting UziMouse in background..." -ForegroundColor Cyan
-    Start-Process -FilePath $BinDest -ArgumentList "run", "--hide-console" -WindowStyle Hidden
+    Start-Process -FilePath $BinDest
 }
