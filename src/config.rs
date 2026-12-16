@@ -265,14 +265,30 @@ impl Config {
             .unwrap_or_else(Self::default_path);
         let mut cfg = Self::load_or_default(Some(&target))?;
         cfg.remote.enabled = enabled;
+        Self::write_config(&target, &cfg)?;
+        Ok(target)
+    }
+
+    /// Persists `[free_mode] base_speed_px_per_sec` into `config.toml` when adjusted with `[` / `]`.
+    pub fn save_free_base_speed(path: Option<&Path>, base_speed_px_per_sec: f64) -> Result<PathBuf> {
+        let target = path
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::default_path);
+        let mut cfg = Self::load_or_default(Some(&target))?;
+        cfg.free_mode.base_speed_px_per_sec = base_speed_px_per_sec;
+        Self::write_config(&target, &cfg)?;
+        Ok(target)
+    }
+
+    fn write_config(target: &Path, cfg: &Config) -> Result<()> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("Failed to create {}", parent.display()))?;
         }
-        let content = toml::to_string_pretty(&cfg)?;
-        fs::write(&target, content)
+        let content = toml::to_string_pretty(cfg)?;
+        fs::write(target, content)
             .with_context(|| format!("Failed to write {}", target.display()))?;
-        Ok(target)
+        Ok(())
     }
 }
 
@@ -295,6 +311,21 @@ mod tests {
         Config::save_remote_enabled(Some(&path), true).expect("save enabled");
         let loaded = Config::load_or_default(Some(&path)).expect("reload");
         assert!(loaded.remote.enabled);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn persists_free_base_speed_in_config_file() {
+        let path = std::env::temp_dir().join(format!(
+            "uzimouse_speed_test_{}.toml",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+
+        Config::save_free_base_speed(Some(&path), 1100.0).expect("save speed");
+        let loaded = Config::load_or_default(Some(&path)).expect("reload");
+        assert!((loaded.free_mode.base_speed_px_per_sec - 1100.0).abs() < 1e-6);
 
         let _ = fs::remove_file(&path);
     }

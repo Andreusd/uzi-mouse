@@ -25,6 +25,7 @@ Automatically detects your active keyboard layout (`layout = "auto"` — support
 
 ### Free Mode (`Left Ctrl` tap)
 - **Arrow keys** (`↑ ↓ ← →`): smooth continuous cursor movement
+- **`[` / `]`**: decrease / increase base cursor speed live (also scales Shift/Alt and saves to `config.toml`)
 - Hold **Shift**: fast speed (`2.6x`)
 - Hold **Alt**: precise/slow speed (`0.3x`)
 - **Space**: Left click (tap) or **hold + arrows to drag**

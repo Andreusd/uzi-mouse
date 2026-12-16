@@ -898,6 +898,7 @@ impl OverlayRenderer {
             .unwrap_or_else(|| DesktopLayout::fallback().monitors.remove(0));
 
         let scale = mon.scale.clamp(1.0, 2.5);
+        let speed_px = state.base_speed_px_per_sec.round() as i32;
         let speed_tag = match state.speed_mode.as_str() {
             "fast" => " [FAST]",
             "slow" => " [PRECISE]",
@@ -905,7 +906,7 @@ impl OverlayRenderer {
         };
         let drag_tag = if state.dragging { " [DRAGGING]" } else { "" };
         let text = format!(
-            "UziMouse{speed_tag}{drag_tag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit"
+            "UziMouse [{speed_px} px/s]{speed_tag}{drag_tag}  •  Arrows: Move  •  [ / ]: Speed  •  Space: Click/Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit"
         );
 
         let font_px = (14.0 * scale).round().clamp(13.0, 32.0) as i32;

@@ -51,6 +51,39 @@ enum Commands {
     },
 }
 
+/// Debounces persisting `[free_mode] base_speed_px_per_sec` to `config.toml` when adjusted via `[` / `]`.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+struct PendingSpeedSave {
+    pending: Option<(f64, Instant)>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl PendingSpeedSave {
+    fn new() -> Self {
+        Self { pending: None }
+    }
+
+    fn observe(&mut self, engine: &mut AppEngine) {
+        if let Some(speed) = engine.take_dirty_free_speed() {
+            self.pending = Some((speed, Instant::now()));
+        }
+    }
+
+    fn flush_if_ready(&mut self, cfg_path: Option<&std::path::Path>, force: bool) {
+        if let Some((speed, at)) = self.pending {
+            if force || at.elapsed() >= Duration::from_millis(400) {
+                self.pending = None;
+                match Config::save_free_base_speed(cfg_path, speed) {
+                    Ok(_) => info!("Saved Free mode base speed: {:.0} px/s", speed),
+                    Err(err) => {
+                        warn!("Failed to persist free_mode.base_speed_px_per_sec: {err:#}")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Thin shared wrapper so both the keyboard engine and LAN remote executor can drive the same virtual mouse cleanly.
 struct SharedMouse<M>(Arc<Mutex<M>>);
 
@@ -360,6 +393,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
 
     let mut last_tick = Instant::now();
+    let mut speed_save = PendingSpeedSave::new();
 
     while running.load(Ordering::SeqCst) {
         // Process tray menu actions (Pause/Resume, LAN Remote toggle, Quit)
@@ -498,6 +532,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
             }
         }
 
+        speed_save.observe(&mut engine);
+        speed_save.flush_if_ready(cfg_path, engine.mode() != AppMode::Free);
+
         if let Some(t) = &mut tray {
             let tray_state = if engine.is_paused() {
                 TrayState::Paused
@@ -513,6 +550,8 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     }
 
     info!("Shutting down UziMouse cleanly...");
+    speed_save.observe(&mut engine);
+    speed_save.flush_if_ready(cfg_path, true);
     if let Some(mut srv) = remote_server.take() {
         srv.stop();
     }
@@ -798,6 +837,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
 
     let mut last_tick = Instant::now();
+    let mut speed_save = PendingSpeedSave::new();
 
     while running.load(Ordering::SeqCst) {
         // Process tray menu actions
@@ -919,6 +959,9 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
             }
         }
 
+        speed_save.observe(&mut engine);
+        speed_save.flush_if_ready(cfg_path, engine.mode() != AppMode::Free);
+
         if let Some(t) = &mut tray {
             let tray_state = if engine.is_paused() {
                 TrayState::Paused
@@ -934,6 +977,8 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     }
 
     info!("Shutting down UziMouse cleanly...");
+    speed_save.observe(&mut engine);
+    speed_save.flush_if_ready(cfg_path, true);
     if let Some(mut srv) = remote_server.take() {
         srv.stop();
     }

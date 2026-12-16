@@ -186,6 +186,10 @@ export default class UziMouseOverlayExtension extends Extension {
       this._gridPayload = null;
 
       if (this._freePill) {
+        const speedPx =
+          typeof state.base_speed_px_per_sec === "number"
+            ? ` [${Math.round(state.base_speed_px_per_sec)} px/s]`
+            : "";
         const speedTag =
           state.speed_mode === "fast"
             ? " [FAST]"
@@ -194,7 +198,7 @@ export default class UziMouseOverlayExtension extends Extension {
             : "";
         const dragTag = state.dragging ? " [DRAGGING]" : "";
         this._freePill.set_text(
-          `UziMouse${speedTag}${dragTag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit`
+          `UziMouse${speedPx}${speedTag}${dragTag}  •  Arrows: Move  •  [ / ]: Speed  •  Space: Click/Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit`
         );
 
         const borderColor = state.dragging

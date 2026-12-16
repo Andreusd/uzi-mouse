@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::core::free_mode::{FreeAction, FreeModeEngine};
 use crate::core::geometry::{DesktopLayout, Point};
 use crate::core::grid::{GridEngine, GridOutcome, MouseButton};
-use crate::core::keys::KeyEvent;
+use crate::core::keys::{KeyEvent, KeyboardLayout};
 use crate::core::tap::{TapDetector, TapTrigger};
 use crate::platform::{MouseBackend, OverlayBackend};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ pub struct AppEngine {
     grid: Option<GridEngine>,
     free: Option<FreeModeEngine>,
     last_activity: Instant,
+    free_speed_dirty: bool,
 }
 
 impl AppEngine {
@@ -45,6 +46,18 @@ impl AppEngine {
             grid: None,
             free: None,
             last_activity: Instant::now(),
+            free_speed_dirty: false,
+        }
+    }
+
+    /// Returns the updated `free_mode.base_speed_px_per_sec` once after `[` / `]` changes it,
+    /// so the daemon can persist it to `config.toml`.
+    pub fn take_dirty_free_speed(&mut self) -> Option<f64> {
+        if self.free_speed_dirty {
+            self.free_speed_dirty = false;
+            Some(self.cfg.free_mode.base_speed_px_per_sec)
+        } else {
+            None
         }
     }
 
@@ -205,7 +218,9 @@ impl AppEngine {
 
     fn enter_free(&mut self, now: Instant, overlay: &mut dyn OverlayBackend) {
         debug!("Entering Free mode");
-        let engine = FreeModeEngine::new(self.cfg.free_mode.clone());
+        let active_layout = KeyboardLayout::from_config_str(&self.cfg.grid.layout)
+            .unwrap_or_else(|| overlay.query_keyboard_layout());
+        let engine = FreeModeEngine::new(self.cfg.free_mode.clone(), active_layout);
         let state = engine.overlay_state();
         self.free = Some(engine);
         self.mode = AppMode::Free;
@@ -374,6 +389,14 @@ impl AppEngine {
                 if let Err(err) = mouse.scroll(dx, dy) {
                     warn!("Failed to scroll ({dx}, {dy}): {err:#}");
                 }
+                GrabTransition::None
+            }
+            FreeAction::SpeedChanged(new_speed) => {
+                self.last_activity = ev.timestamp;
+                self.cfg.free_mode.base_speed_px_per_sec = new_speed;
+                self.free_speed_dirty = true;
+                let state = free.overlay_state();
+                let _ = overlay.show_free(&state);
                 GrabTransition::None
             }
             FreeAction::Exit { release_drag } => {
@@ -558,5 +581,34 @@ mod tests {
             GrabTransition::Ungrab
         );
         assert_eq!(engine.mode(), AppMode::Idle);
+    }
+
+    #[test]
+    fn free_mode_speed_change_updates_config_and_marks_dirty() {
+        let mut engine = AppEngine::new(Config::default());
+        let mut mouse = MockMouse::default();
+        let mut overlay = MockOverlay {
+            fail_grid: false,
+            hidden_count: 0,
+        };
+        let t0 = Instant::now();
+
+        // Enter Free mode
+        engine.handle_key_event(key(KeyCode::ControlLeft, KeyState::Press, t0), &mut mouse, &mut overlay);
+        engine.handle_key_event(
+            key(KeyCode::ControlLeft, KeyState::Release, t0 + Duration::from_millis(50)),
+            &mut mouse,
+            &mut overlay,
+        );
+        assert_eq!(engine.mode(), AppMode::Free);
+
+        // Increase speed via `]` (US layout default in MockOverlay)
+        engine.handle_key_event(
+            key(KeyCode::BracketRight, KeyState::Press, t0 + Duration::from_millis(100)),
+            &mut mouse,
+            &mut overlay,
+        );
+        assert_eq!(engine.take_dirty_free_speed(), Some(800.0));
+        assert_eq!(engine.take_dirty_free_speed(), None);
     }
 }
