@@ -1,0 +1,1282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>UziMouse Remote</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --surface: #141923;
+      --surface-2: #1c2331;
+      --border: #263042;
+      --text: #eef3fb;
+      --muted: #8b98b0;
+      --accent: #3b8eff;
+      --amber: #f59e0b;
+      --green: #22c55e;
+      --red: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      padding: max(8px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom));
+      gap: 8px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.2px;
+      min-width: 0;
+    }
+
+    .brand span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--red);
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+
+    .dot.ok {
+      background: var(--green);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .pill-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pill-btn.active {
+      background: rgba(59, 142, 255, 0.22);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    /* Collapsible media strip */
+    .media-bar {
+      display: none;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .media-bar.open {
+      display: grid;
+    }
+
+    /* Collapsible custom actions drawer (populated dynamically from server config) */
+    .actions-drawer {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 36dvh;
+      overflow-y: auto;
+      padding: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      flex-shrink: 0;
+      touch-action: pan-y;
+    }
+
+    .actions-drawer.open {
+      display: flex;
+    }
+
+    .action-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .action-group-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      padding-left: 2px;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .abtn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 9px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+    }
+
+    .abtn:active {
+      background: rgba(59, 142, 255, 0.28);
+      border-color: var(--accent);
+    }
+
+    .abtn.confirming {
+      background: rgba(245, 158, 11, 0.28);
+      border-color: var(--amber);
+      color: #fde68a;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Keyboard bar */
+    .kb-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .text-input {
+      flex: 1;
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 15px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .text-input:focus {
+      border-color: var(--accent);
+    }
+
+    .text-input.secret-mode {
+      border-color: var(--green);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35);
+      background: #101b16;
+    }
+
+    .icon-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 11px;
+      font-size: 14px;
+      font-weight: 600;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.96);
+      background: rgba(59, 142, 255, 0.25);
+    }
+
+    .icon-btn.secret-on {
+      background: rgba(34, 197, 94, 0.22);
+      border-color: var(--green);
+      color: #bbf7d0;
+    }
+
+    .icon-btn:disabled {
+      opacity: 0.32;
+      pointer-events: none;
+    }
+
+    .keys-strip {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+      touch-action: pan-x;
+    }
+
+    .keys-strip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .kbtn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .kbtn:active {
+      background: rgba(59, 142, 255, 0.28);
+      border-color: var(--accent);
+    }
+
+    .kbtn.sticky-on {
+      background: rgba(245, 158, 11, 0.24);
+      border-color: var(--amber);
+      color: #fde68a;
+    }
+
+    /* Main multi-touch trackpad + 1-thumb scroll rail */
+    .pad-wrap {
+      flex: 1;
+      min-height: 150px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .trackpad {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at 50% 40%, #192130 0%, var(--surface) 75%);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      touch-action: none;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .trackpad.dragging {
+      border-color: var(--amber);
+      box-shadow: inset 0 0 24px rgba(245, 158, 11, 0.22);
+    }
+
+    .pad-hint {
+      text-align: center;
+      color: rgba(139, 152, 176, 0.45);
+      font-size: 13px;
+      line-height: 1.6;
+      pointer-events: none;
+      padding: 0 16px;
+    }
+
+    .scroll-rail {
+      width: 44px;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      touch-action: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 0;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .scroll-rail:active {
+      border-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    /* Bottom mouse buttons */
+    .mouse-bar {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1.6fr 1.1fr;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .mbtn {
+      background: var(--surface-2);
+      border: 1.5px solid var(--border);
+      color: var(--text);
+      border-radius: 14px;
+      padding: 16px 8px;
+      font-size: 14px;
+      font-weight: 700;
+      text-align: center;
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    .mbtn:active, .mbtn.pressed {
+      background: rgba(59, 142, 255, 0.28);
+      border-color: var(--accent);
+    }
+
+    .mbtn.drag-on {
+      background: rgba(245, 158, 11, 0.28);
+      border-color: var(--amber);
+      color: #fde68a;
+    }
+
+    /* Pairing PIN Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(7, 10, 15, 0.92);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 340px;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      text-align: center;
+    }
+
+    .modal-card h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+
+    .modal-card p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .pin-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      color: #ffffff;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: 8px;
+      text-align: center;
+      padding: 12px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .pin-input:focus {
+      border-color: var(--accent);
+    }
+
+    .pair-btn {
+      background: var(--accent);
+      border: none;
+      color: #ffffff;
+      border-radius: 12px;
+      padding: 13px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .pair-btn:active {
+      opacity: 0.85;
+    }
+
+    .pin-err {
+      color: var(--red);
+      font-size: 13px;
+      min-height: 18px;
+    }
+
+    .toast {
+      position: fixed;
+      top: 52px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 22, 34, 0.94);
+      border: 1px solid var(--accent);
+      color: #fff;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s;
+      z-index: 150;
+    }
+
+    .toast.show {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="brand">
+        <span id="statusDot" class="dot"></span>
+        <span id="statusText">Connecting...</span>
+      </div>
+      <div class="top-actions">
+        <button id="sensBtn" class="pill-btn" title="Trackpad Speed">1.4x</button>
+        <button id="actionsToggle" class="pill-btn hidden" title="Custom Actions">⚡</button>
+        <button id="mediaToggle" class="pill-btn" title="PC Media Controls">🎵</button>
+        <button id="modeToggle" class="pill-btn active" title="Toggle Live typing vs Draft & Send">Live</button>
+      </div>
+    </div>
+
+    <div id="actionsDrawer" class="actions-drawer"></div>
+
+    <div id="mediaBar" class="media-bar">
+      <button class="kbtn" data-key="mute">🔇</button>
+      <button class="kbtn" data-key="voldown">🔉</button>
+      <button class="kbtn" data-key="volup">🔊</button>
+      <button class="kbtn" data-key="prev">⏮</button>
+      <button class="kbtn" data-key="playpause">⏯</button>
+      <button class="kbtn" data-key="next">⏭</button>
+    </div>
+
+    <div class="kb-panel">
+      <div class="input-row">
+        <button id="secretToggle" class="icon-btn" title="Password mode (masked, uinput-only, no clipboard)">🔒</button>
+        <input
+          id="kbInput"
+          class="text-input"
+          type="text"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="Tap to type (Live)..."
+        />
+        <button id="sendBtn" class="icon-btn" title="Send text">⏎</button>
+        <button id="clipBtn" class="icon-btn" title="Copy to PC clipboard">📋</button>
+      </div>
+
+      <div class="keys-strip" id="keysStrip">
+        <button class="kbtn" data-key="escape">Esc</button>
+        <button class="kbtn" data-key="backspace">⌫</button>
+        <button class="kbtn" data-key="enter">Enter</button>
+        <button class="kbtn" data-key="tab">Tab</button>
+        <button class="kbtn" data-key="left">←</button>
+        <button class="kbtn" data-key="up">↑</button>
+        <button class="kbtn" data-key="down">↓</button>
+        <button class="kbtn" data-key="right">→</button>
+        <button class="kbtn" data-mod="ctrl">Ctrl</button>
+        <button class="kbtn" data-mod="alt">Alt</button>
+        <button class="kbtn" data-mod="shift">Shift</button>
+        <button class="kbtn" data-mod="super">Super</button>
+        <button class="kbtn" data-combo="ctrl+c">Copy</button>
+        <button class="kbtn" data-combo="ctrl+v">Paste</button>
+        <button class="kbtn" data-combo="ctrl+a">All</button>
+        <button class="kbtn" data-combo="alt+tab">Alt+Tab</button>
+        <button class="kbtn" data-key="f11">F11</button>
+      </div>
+    </div>
+
+    <div class="pad-wrap">
+      <div id="trackpad" class="trackpad">
+        <div class="pad-hint">
+          1-finger: Move · Tap: Left Click<br />
+          Double-tap &amp; hold: Drag<br />
+          2-finger: Right Click &amp; Scroll
+        </div>
+      </div>
+      <div id="scrollRail" class="scroll-rail" title="1-finger vertical scroll">
+        <span>▲</span>
+        <span>⋮</span>
+        <span>▼</span>
+      </div>
+    </div>
+
+    <div class="mouse-bar">
+      <button id="btnLeft" class="mbtn">Left</button>
+      <button id="btnMiddle" class="mbtn">Mid</button>
+      <button id="btnRight" class="mbtn">Right</button>
+      <button id="btnDrag" class="mbtn">Drag</button>
+    </div>
+  </div>
+
+  <!-- One-time PIN Pairing Modal -->
+  <div id="pinModal" class="modal-backdrop">
+    <div class="modal-card">
+      <h2>🔑 Pair with UziMouse</h2>
+      <p>Enter the 6-digit PIN shown in your PC's UziMouse tray menu or <code>uzimouse check</code>. Remembered on this device.</p>
+      <input
+        id="pinInput"
+        class="pin-input"
+        type="text"
+        inputmode="numeric"
+        pattern="[0-9]*"
+        maxlength="6"
+        autocomplete="one-time-code"
+        placeholder="000000"
+      />
+      <div id="pinErr" class="pin-err"></div>
+      <button id="pairBtn" class="pair-btn">Pair Device</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (() => {
+      const statusDot = document.getElementById("statusDot");
+      const statusText = document.getElementById("statusText");
+      const trackpad = document.getElementById("trackpad");
+      const scrollRail = document.getElementById("scrollRail");
+      const kbInput = document.getElementById("kbInput");
+      const secretToggle = document.getElementById("secretToggle");
+      const sendBtn = document.getElementById("sendBtn");
+      const clipBtn = document.getElementById("clipBtn");
+      const mediaToggle = document.getElementById("mediaToggle");
+      const mediaBar = document.getElementById("mediaBar");
+      const actionsToggle = document.getElementById("actionsToggle");
+      const actionsDrawer = document.getElementById("actionsDrawer");
+      const modeToggle = document.getElementById("modeToggle");
+      const sensBtn = document.getElementById("sensBtn");
+      const btnLeft = document.getElementById("btnLeft");
+      const btnMiddle = document.getElementById("btnMiddle");
+      const btnRight = document.getElementById("btnRight");
+      const btnDrag = document.getElementById("btnDrag");
+      const pinModal = document.getElementById("pinModal");
+      const pinInput = document.getElementById("pinInput");
+      const pinErr = document.getElementById("pinErr");
+      const pairBtn = document.getElementById("pairBtn");
+      const toastEl = document.getElementById("toast");
+
+      let ws = null;
+      let reconnectTimer = null;
+      let dragLocked = false;
+      let liveMode = true;
+      let secretMode = false;
+      let requirePin = true;
+      let isTls = location.protocol === "https:";
+      let hostLabel = "UziMouse";
+      let authToken = localStorage.getItem("uzimouse_token") || "";
+      let openedOnce = false;
+
+      const sensLevels = [0.9, 1.4, 2.1, 3.0];
+      let sensIdx = Number(localStorage.getItem("uzimouse_sens_idx") ?? 1);
+      if (isNaN(sensIdx) || sensIdx < 0 || sensIdx >= sensLevels.length) sensIdx = 1;
+      sensBtn.textContent = `${sensLevels[sensIdx]}x`;
+
+      const stickyMods = new Set();
+
+      function vibrate(ms = 10) {
+        if (navigator.vibrate) navigator.vibrate(ms);
+      }
+
+      let toastTimer = null;
+      function toast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1500);
+      }
+
+      function send(obj) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(obj));
+          return true;
+        }
+        return false;
+      }
+
+      function setDragUI(on) {
+        trackpad.classList.toggle("dragging", on);
+        btnDrag.classList.toggle("drag-on", dragLocked);
+      }
+
+      function showPinModal(msg = "") {
+        pinErr.textContent = msg;
+        pinModal.classList.add("open");
+        setTimeout(() => pinInput.focus(), 80);
+      }
+
+      function hidePinModal() {
+        pinModal.classList.remove("open");
+        pinInput.value = "";
+        pinErr.textContent = "";
+      }
+
+      function updateInputAppearance() {
+        if (secretMode) {
+          kbInput.type = "password";
+          kbInput.autocomplete = "new-password";
+          kbInput.placeholder = "Password (uinput-only, no clipboard)...";
+          kbInput.classList.add("secret-mode");
+          secretToggle.classList.add("secret-on");
+          clipBtn.disabled = true;
+        } else {
+          kbInput.type = "text";
+          kbInput.autocomplete = "off";
+          kbInput.placeholder = liveMode
+            ? "Tap to type (Live)..."
+            : "Draft text, then press ⏎ or 📋...";
+          kbInput.classList.remove("secret-mode");
+          secretToggle.classList.remove("secret-on");
+          clipBtn.disabled = false;
+        }
+      }
+
+      // Pairing flow
+      async function submitPin() {
+        const pin = pinInput.value.replace(/\D/g, "").slice(0, 6);
+        if (pin.length !== 6) {
+          pinErr.textContent = "Enter all 6 digits.";
+          return;
+        }
+        pairBtn.disabled = true;
+        pinErr.textContent = "";
+        try {
+          const res = await fetch("/api/pair", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.token) {
+            authToken = data.token;
+            localStorage.setItem("uzimouse_token", authToken);
+            hidePinModal();
+            toast("Device paired!");
+            vibrate(18);
+            connect();
+          } else if (res.status === 429) {
+            pinErr.textContent = `Too many attempts. Try again in ${data.retry_after_secs || 30}s.`;
+          } else {
+            pinErr.textContent = "Invalid PIN. Check UziMouse tray menu.";
+            pinInput.value = "";
+            pinInput.focus();
+          }
+        } catch {
+          pinErr.textContent = "Connection error. Check Wi-Fi.";
+        } finally {
+          pairBtn.disabled = false;
+        }
+      }
+
+      pairBtn.addEventListener("click", submitPin);
+      pinInput.addEventListener("input", () => {
+        pinInput.value = pinInput.value.replace(/\D/g, "").slice(0, 6);
+        if (pinInput.value.length === 6) submitPin();
+      });
+      pinInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submitPin();
+      });
+
+      // WebSocket connection with auth & auto-reconnect
+      function connect() {
+        if (requirePin && !authToken) {
+          statusDot.classList.remove("ok");
+          statusText.textContent = "Pairing required";
+          showPinModal();
+          return;
+        }
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          return;
+        }
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
+        openedOnce = false;
+        ws = new WebSocket(`${proto}//${location.host}/ws${qs}`);
+
+        ws.onopen = () => {
+          openedOnce = true;
+          hidePinModal();
+          statusDot.classList.add("ok");
+          statusText.textContent = isTls ? `🔒 ${hostLabel}` : hostLabel;
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "hello" && Array.isArray(msg.actions)) {
+              renderCustomActions(msg.actions);
+            } else if (msg.type === "action_result") {
+              if (msg.ok) {
+                toast(`✓ ${msg.label}`);
+              } else {
+                toast(`✗ ${msg.label}: ${msg.error || "failed"}`);
+              }
+            }
+          } catch {}
+        };
+
+        ws.onclose = async () => {
+          statusDot.classList.remove("ok");
+          dragLocked = false;
+          setDragUI(false);
+
+          // Only clear saved token if server is reachable AND explicitly rejects it (401).
+          // Network blips, phone sleep, or service restarts keep the saved token and reconnect!
+          if (!openedOnce && requirePin && authToken) {
+            try {
+              const res = await fetch("/api/verify", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ token: authToken }),
+              });
+              if (res.status === 401) {
+                authToken = "";
+                localStorage.removeItem("uzimouse_token");
+                statusText.textContent = "Pairing required";
+                showPinModal("PIN changed — enter the new PIN.");
+                return;
+              }
+            } catch {
+              // Server unreachable (restarting / Wi-Fi waking up) -> keep token & retry
+            }
+          }
+
+          statusText.textContent = "Reconnecting...";
+          scheduleReconnect();
+        };
+
+        ws.onerror = () => {
+          try { ws.close(); } catch {}
+        };
+      }
+
+      function scheduleReconnect() {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connect, 1200);
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) connect();
+      });
+
+      setInterval(() => send({ type: "ping" }), 15000);
+
+      // Boot: fetch server info then connect
+      fetch("/api/info")
+        .then((r) => r.json())
+        .then((info) => {
+          if (info.host) hostLabel = info.host;
+          if (typeof info.require_pin === "boolean") requirePin = info.require_pin;
+          if (typeof info.tls === "boolean") isTls = info.tls;
+          connect();
+        })
+        .catch(() => connect());
+
+      // Header toggles
+      sensBtn.addEventListener("click", () => {
+        sensIdx = (sensIdx + 1) % sensLevels.length;
+        localStorage.setItem("uzimouse_sens_idx", String(sensIdx));
+        sensBtn.textContent = `${sensLevels[sensIdx]}x`;
+        toast(`Speed: ${sensLevels[sensIdx]}x`);
+      });
+
+      mediaToggle.addEventListener("click", () => {
+        const open = mediaBar.classList.toggle("open");
+        mediaToggle.classList.toggle("active", open);
+      });
+
+      actionsToggle.addEventListener("click", () => {
+        const open = actionsDrawer.classList.toggle("open");
+        actionsToggle.classList.toggle("active", open);
+      });
+
+      let confirmPendingId = null;
+      let confirmTimer = null;
+
+      function clearConfirmState() {
+        confirmPendingId = null;
+        clearTimeout(confirmTimer);
+        actionsDrawer.querySelectorAll(".abtn.confirming").forEach((el) => {
+          el.classList.remove("confirming");
+          el.textContent = el.dataset.origLabel;
+        });
+      }
+
+      function renderCustomActions(actions) {
+        actionsDrawer.innerHTML = "";
+        if (!actions || actions.length === 0) {
+          actionsToggle.classList.add("hidden");
+          actionsDrawer.classList.remove("open");
+          return;
+        }
+        actionsToggle.classList.remove("hidden");
+
+        // Group actions preserving config order
+        const groups = new Map();
+        for (const a of actions) {
+          const g = a.group || "Actions";
+          if (!groups.has(g)) groups.set(g, []);
+          groups.get(g).push(a);
+        }
+
+        for (const [groupName, items] of groups.entries()) {
+          const section = document.createElement("div");
+          section.className = "action-group";
+
+          const title = document.createElement("div");
+          title.className = "action-group-title";
+          title.textContent = groupName;
+          section.appendChild(title);
+
+          const grid = document.createElement("div");
+          grid.className = "action-grid";
+
+          for (const item of items) {
+            const btn = document.createElement("button");
+            btn.className = "abtn";
+            const fullLabel = item.icon ? `${item.icon} ${item.label}` : item.label;
+            btn.textContent = fullLabel;
+            btn.dataset.origLabel = fullLabel;
+
+            btn.addEventListener("click", () => {
+              if (item.confirm && confirmPendingId !== item.id) {
+                clearConfirmState();
+                confirmPendingId = item.id;
+                btn.classList.add("confirming");
+                btn.textContent = `Confirm ${item.label}?`;
+                toast(`Tap again to confirm: ${item.label}`);
+                vibrate(14);
+                confirmTimer = setTimeout(clearConfirmState, 3000);
+                return;
+              }
+              clearConfirmState();
+              if (send({ type: "run_action", id: item.id })) {
+                toast(`⏳ ${item.label}...`);
+                vibrate(12);
+              }
+            });
+
+            grid.appendChild(btn);
+          }
+
+          section.appendChild(grid);
+          actionsDrawer.appendChild(section);
+        }
+      }
+
+      modeToggle.addEventListener("click", () => {
+        liveMode = !liveMode;
+        modeToggle.textContent = liveMode ? "Live" : "Draft";
+        modeToggle.classList.toggle("active", liveMode);
+        updateInputAppearance();
+        toast(liveMode ? "Live typing mode" : "Draft & send mode");
+      });
+
+      secretToggle.addEventListener("click", () => {
+        secretMode = !secretMode;
+        kbInput.value = "";
+        updateInputAppearance();
+        kbInput.focus();
+        vibrate(12);
+        toast(secretMode ? "🔒 Password mode (no clipboard)" : "Normal typing mode");
+      });
+
+      // Sticky modifiers & quick keys
+      function clearStickyMods() {
+        stickyMods.clear();
+        document.querySelectorAll("[data-mod]").forEach((el) => el.classList.remove("sticky-on"));
+      }
+
+      document.querySelectorAll("[data-mod]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mod = btn.dataset.mod;
+          if (stickyMods.has(mod)) {
+            stickyMods.delete(mod);
+            btn.classList.remove("sticky-on");
+          } else {
+            stickyMods.add(mod);
+            btn.classList.add("sticky-on");
+          }
+          vibrate(8);
+        });
+      });
+
+      document.querySelectorAll("[data-key]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.key;
+          if (stickyMods.size > 0) {
+            send({ type: "combo", modifiers: Array.from(stickyMods), key });
+            clearStickyMods();
+          } else {
+            send({ type: "key", key });
+          }
+          vibrate(8);
+        });
+      });
+
+      document.querySelectorAll("[data-combo]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const parts = btn.dataset.combo.split("+");
+          const key = parts.pop();
+          send({ type: "combo", modifiers: parts, key });
+          clearStickyMods();
+          vibrate(10);
+        });
+      });
+
+      // Smart mobile keyboard input
+      let isComposing = false;
+      kbInput.addEventListener("compositionstart", () => { isComposing = true; });
+      kbInput.addEventListener("compositionend", () => {
+        isComposing = false;
+        if (liveMode && !secretMode && kbInput.value) {
+          flushLiveText(kbInput.value);
+          kbInput.value = "";
+        }
+      });
+
+      function flushLiveText(text) {
+        if (!text) return;
+        if (stickyMods.size > 0 && text.length === 1) {
+          send({ type: "combo", modifiers: Array.from(stickyMods), key: text });
+          clearStickyMods();
+        } else {
+          send({ type: "type", text });
+        }
+      }
+
+      function sendInputBox() {
+        const val = kbInput.value;
+        if (!val) {
+          send({ type: "key", key: "enter" });
+          return;
+        }
+        kbInput.value = "";
+        if (secretMode) {
+          send({ type: "type_secret", text: val });
+          toast("🔒 Sent via uinput (no clipboard)");
+        } else {
+          send({ type: "type", text: val });
+          toast("Sent text");
+        }
+      }
+
+      kbInput.addEventListener("input", () => {
+        if (!liveMode || secretMode || isComposing) return;
+        const val = kbInput.value;
+        if (val) {
+          flushLiveText(val);
+          kbInput.value = "";
+        }
+      });
+
+      kbInput.addEventListener("keydown", (e) => {
+        if (e.key === "Backspace" && kbInput.value === "") {
+          e.preventDefault();
+          send({ type: "key", key: "backspace" });
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          sendInputBox();
+        }
+      });
+
+      sendBtn.addEventListener("click", () => {
+        sendInputBox();
+        vibrate(10);
+      });
+
+      clipBtn.addEventListener("click", async () => {
+        if (secretMode) return;
+        let text = kbInput.value;
+        if (!text && navigator.clipboard && navigator.clipboard.readText) {
+          try {
+            text = await navigator.clipboard.readText();
+          } catch {}
+        }
+        if (text) {
+          send({ type: "clipboard", text });
+          kbInput.value = "";
+          toast("Copied to PC clipboard");
+          vibrate(12);
+        } else {
+          toast("Type or paste text first");
+        }
+      });
+
+      // --- Multi-touch Trackpad ---
+      let remX = 0, remY = 0;
+      let scrollAccX = 0, scrollAccY = 0;
+      let activeTouches = new Map();
+      let maxTouchCount = 0;
+      let gestureStartTime = 0;
+      let totalMoveDist = 0;
+      let lastTapTime = 0;
+      let tapDragActive = false;
+
+      trackpad.addEventListener("touchstart", (e) => {
+        e.preventDefault();
+        const now = performance.now();
+        if (activeTouches.size === 0) {
+          maxTouchCount = 0;
+          gestureStartTime = now;
+          totalMoveDist = 0;
+
+          if (e.touches.length === 1 && now - lastTapTime < 260) {
+            tapDragActive = true;
+            send({ type: "button_down", button: "left" });
+            setDragUI(true);
+            vibrate(14);
+          }
+        }
+        for (const t of e.changedTouches) {
+          activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+        }
+        maxTouchCount = Math.max(maxTouchCount, e.touches.length);
+      }, { passive: false });
+
+      trackpad.addEventListener("touchmove", (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          const prev = activeTouches.get(t.identifier);
+          if (prev) {
+            const rawDx = t.clientX - prev.x;
+            const rawDy = t.clientY - prev.y;
+            totalMoveDist += Math.hypot(rawDx, rawDy);
+
+            const speed = Math.hypot(rawDx, rawDy);
+            const sens = sensLevels[sensIdx];
+            const accel = 1.0 + Math.min(speed * 0.04, 1.35);
+
+            remX += rawDx * sens * accel;
+            remY += rawDy * sens * accel;
+
+            const dx = Math.trunc(remX);
+            const dy = Math.trunc(remY);
+            remX -= dx;
+            remY -= dy;
+
+            if (dx !== 0 || dy !== 0) {
+              send({ type: "move", dx, dy });
+            }
+          }
+          activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+        } else if (e.touches.length === 2) {
+          let sumDx = 0, sumDy = 0, count = 0;
+          for (const t of e.touches) {
+            const prev = activeTouches.get(t.identifier);
+            if (prev) {
+              sumDx += t.clientX - prev.x;
+              sumDy += t.clientY - prev.y;
+              count++;
+            }
+            activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+          }
+          if (count > 0) {
+            const avgDx = sumDx / count;
+            const avgDy = sumDy / count;
+            totalMoveDist += Math.hypot(avgDx, avgDy);
+
+            scrollAccY += avgDy / 22;
+            scrollAccX += avgDx / 28;
+            const sy = Math.trunc(scrollAccY);
+            const sx = Math.trunc(scrollAccX);
+            scrollAccY -= sy;
+            scrollAccX -= sx;
+            if (sy !== 0 || sx !== 0) {
+              send({ type: "scroll", dx: -sx, dy: sy });
+            }
+          }
+        }
+      }, { passive: false });
+
+      function endTouch(e) {
+        e.preventDefault();
+        for (const t of e.changedTouches) {
+          activeTouches.delete(t.identifier);
+        }
+        if (e.touches.length === 0) {
+          const dt = performance.now() - gestureStartTime;
+          if (tapDragActive) {
+            tapDragActive = false;
+            send({ type: "button_up", button: "left" });
+            setDragUI(dragLocked);
+          } else if (dt < 230 && totalMoveDist < 12) {
+            if (maxTouchCount === 1) {
+              send({ type: "click", button: "left" });
+              lastTapTime = performance.now();
+              vibrate(10);
+            } else if (maxTouchCount === 2) {
+              send({ type: "click", button: "right" });
+              vibrate(14);
+            }
+          }
+          remX = 0; remY = 0;
+          scrollAccX = 0; scrollAccY = 0;
+        }
+      }
+
+      trackpad.addEventListener("touchend", endTouch, { passive: false });
+      trackpad.addEventListener("touchcancel", endTouch, { passive: false });
+
+      // Desktop browser mouse preview support
+      let mouseDownOnPad = false;
+      let lastMouse = null;
+      trackpad.addEventListener("mousedown", (e) => {
+        mouseDownOnPad = true;
+        lastMouse = { x: e.clientX, y: e.clientY };
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!mouseDownOnPad || !lastMouse) return;
+        const dx = Math.round((e.clientX - lastMouse.x) * sensLevels[sensIdx]);
+        const dy = Math.round((e.clientY - lastMouse.y) * sensLevels[sensIdx]);
+        lastMouse = { x: e.clientX, y: e.clientY };
+        if (dx !== 0 || dy !== 0) send({ type: "move", dx, dy });
+      });
+      window.addEventListener("mouseup", () => {
+        mouseDownOnPad = false;
+        lastMouse = null;
+      });
+
+      // --- 1-Thumb Right-Edge Scroll Rail ---
+      let railLastY = null;
+      let railAcc = 0;
+      scrollRail.addEventListener("touchstart", (e) => {
+        e.preventDefault();
+        railLastY = e.touches[0].clientY;
+        railAcc = 0;
+      }, { passive: false });
+
+      scrollRail.addEventListener("touchmove", (e) => {
+        e.preventDefault();
+        if (railLastY === null) return;
+        const y = e.touches[0].clientY;
+        railAcc += (y - railLastY) / 18;
+        railLastY = y;
+        const dy = Math.trunc(railAcc);
+        railAcc -= dy;
+        if (dy !== 0) {
+          send({ type: "scroll", dx: 0, dy });
+        }
+      }, { passive: false });
+
+      scrollRail.addEventListener("touchend", () => { railLastY = null; });
+
+      // --- Bottom Mouse Buttons ---
+      function wireHoldButton(el, button) {
+        let down = false;
+        const press = (e) => {
+          e.preventDefault();
+          if (down) return;
+          down = true;
+          el.classList.add("pressed");
+          send({ type: "button_down", button });
+          vibrate(10);
+        };
+        const release = (e) => {
+          e.preventDefault();
+          if (!down) return;
+          down = false;
+          el.classList.remove("pressed");
+          send({ type: "button_up", button });
+        };
+        el.addEventListener("touchstart", press, { passive: false });
+        el.addEventListener("touchend", release, { passive: false });
+        el.addEventListener("touchcancel", release, { passive: false });
+        el.addEventListener("mousedown", press);
+        window.addEventListener("mouseup", release);
+      }
+
+      wireHoldButton(btnLeft, "left");
+      wireHoldButton(btnMiddle, "middle");
+      wireHoldButton(btnRight, "right");
+
+      btnDrag.addEventListener("click", () => {
+        dragLocked = !dragLocked;
+        if (dragLocked) {
+          send({ type: "button_down", button: "left" });
+        } else {
+          send({ type: "button_up", button: "left" });
+        }
+        setDragUI(dragLocked);
+        vibrate(14);
+      });
+    })();
+  </script>
+</body>
+</html>

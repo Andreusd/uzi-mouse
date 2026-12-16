@@ -1,0 +1,7 @@
+{
+  "uuid": "uzimouse@andreusd",
+  "name": "UziMouse Overlay",
+  "description": "Lightweight Wayland overlay & monitor geometry D-Bus service for UziMouse.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52", "53"],
+  "version": 1
+}
