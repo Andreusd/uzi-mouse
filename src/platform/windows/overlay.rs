@@ -905,7 +905,7 @@ impl OverlayRenderer {
         };
         let drag_tag = if state.dragging { " [DRAGGING]" } else { "" };
         let text = format!(
-            "UziMouse FREE{speed_tag}{drag_tag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit"
+            "UziMouse{speed_tag}{drag_tag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit"
         );
 
         let font_px = (14.0 * scale).round().clamp(13.0, 32.0) as i32;

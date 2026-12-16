@@ -194,7 +194,7 @@ export default class UziMouseOverlayExtension extends Extension {
             : "";
         const dragTag = state.dragging ? " [DRAGGING]" : "";
         this._freePill.set_text(
-          `UziMouse FREE${speedTag}${dragTag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit`
+          `UziMouse${speedTag}${dragTag}  •  Arrows: Move  •  Space: Click/Hold Drag  •  R: Right  •  M: Middle  •  Esc/Ctrl: Exit`
         );
 
         const borderColor = state.dragging
