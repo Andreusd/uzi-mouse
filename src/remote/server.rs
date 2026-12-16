@@ -353,9 +353,7 @@ fn handle_stream<S: Read + Write>(
             write_http(&mut ps.inner, "200 OK", "image/svg+xml", ICON_SVG.as_bytes());
         }
         "/api/info" => {
-            let host = std::fs::read_to_string("/etc/hostname")
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|_| "Linux".to_string());
+            let host = crate::remote::tls::local_hostname();
             let body = serde_json::json!({
                 "app": "UziMouse",
                 "version": env!("CARGO_PKG_VERSION"),

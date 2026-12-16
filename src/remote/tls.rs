@@ -1,25 +1,49 @@
 use crate::remote::server::detect_lan_ip;
 use anyhow::{bail, Context, Result};
+use rcgen::{
+    date_time_ymd, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
+    Ia5String, KeyPair, KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 use std::fs::{self, File};
 use std::io::BufReader;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::info;
 
 pub fn tls_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("uzimouse").join("tls");
+    crate::config::Config::config_dir().join("tls")
+}
+
+/// Returns the local machine hostname across Linux and Windows.
+pub fn local_hostname() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(name) = std::env::var("COMPUTERNAME") {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
+        "localhost".to_string()
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".config")
-        .join("uzimouse")
-        .join("tls")
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "localhost".to_string())
+    }
 }
 
 /// Ensures a local ECDSA P-256 self-signed TLS certificate exists and loads it into `rustls::ServerConfig`.
@@ -32,73 +56,97 @@ pub fn load_or_generate_tls_config() -> Result<Arc<ServerConfig>> {
         generate_self_signed(&dir, &cert_path, &key_path)?;
     }
 
-    let certs = load_certs(&cert_path)?;
-    let key = load_private_key(&key_path)?;
+    load_tls_config_from_files(&cert_path, &key_path)
+}
 
-    let cfg = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .context("Failed to select TLS protocol versions")?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("Failed to initialize rustls ServerConfig")?;
+fn load_tls_config_from_files(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerConfig>> {
+    let certs = load_certs(cert_path)?;
+    let key = load_private_key(key_path)?;
+
+    let cfg =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .context("Failed to select TLS protocol versions")?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .context("Failed to initialize rustls ServerConfig")?;
 
     Ok(Arc::new(cfg))
 }
 
+/// Pure-Rust ECDSA P-256 self-signed certificate generation with SANs (works identically on Linux & Windows
+/// without requiring an external `openssl` binary).
 fn generate_self_signed(dir: &Path, cert_path: &Path, key_path: &Path) -> Result<()> {
     fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create TLS directory {}", dir.display()))?;
 
     let lan_ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-    let hostname = fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "localhost".to_string());
+    let hostname = local_hostname();
 
-    let mut sans = vec![
-        "IP:127.0.0.1".to_string(),
-        "DNS:localhost".to_string(),
-    ];
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "UziMouse LAN Remote");
+    params.distinguished_name = dn;
+
+    // 10-year validity anchored around the current calendar year
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_735_689_600);
+    let current_year = 1970 + (now_secs / 31_557_600) as i32;
+    params.not_before = date_time_ymd(current_year - 1, 1, 1);
+    params.not_after = date_time_ymd(current_year + 9, 12, 31);
+
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+
+    let mut san_labels = Vec::new();
+    params
+        .subject_alt_names
+        .push(SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    san_labels.push("IP:127.0.0.1".to_string());
+
+    if let Ok(dns) = Ia5String::try_from("localhost".to_string()) {
+        params.subject_alt_names.push(SanType::DnsName(dns));
+        san_labels.push("DNS:localhost".to_string());
+    }
+
     if lan_ip != "127.0.0.1" {
-        sans.push(format!("IP:{lan_ip}"));
+        if let Ok(ip) = lan_ip.parse::<IpAddr>() {
+            params.subject_alt_names.push(SanType::IpAddress(ip));
+            san_labels.push(format!("IP:{lan_ip}"));
+        }
     }
-    if !hostname.is_empty() && hostname != "localhost" {
-        sans.push(format!("DNS:{hostname}"));
-        sans.push(format!("DNS:{hostname}.local"));
+
+    if !hostname.is_empty() && !hostname.eq_ignore_ascii_case("localhost") {
+        let host_lower = hostname.to_ascii_lowercase();
+        if let Ok(dns) = Ia5String::try_from(host_lower.clone()) {
+            params.subject_alt_names.push(SanType::DnsName(dns));
+            san_labels.push(format!("DNS:{host_lower}"));
+        }
+        let local_name = format!("{host_lower}.local");
+        if let Ok(dns) = Ia5String::try_from(local_name.clone()) {
+            params.subject_alt_names.push(SanType::DnsName(dns));
+            san_labels.push(format!("DNS:{local_name}"));
+        }
     }
-    let san_ext = format!("subjectAltName={}", sans.join(","));
 
     info!(
         "Generating local ECDSA P-256 TLS certificate in {} (SANs: {})",
         dir.display(),
-        sans.join(", ")
+        san_labels.join(", ")
     );
 
-    let status = Command::new("openssl")
-        .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-days",
-            "3650",
-            "-subj",
-            "/CN=UziMouse LAN Remote",
-            "-addext",
-            &san_ext,
-            "-keyout",
-        ])
-        .arg(key_path)
-        .arg("-out")
-        .arg(cert_path)
-        .status()
-        .context("Failed to execute `openssl` to generate local TLS certificate")?;
+    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+        .context("Failed to generate ECDSA P-256 key pair")?;
+    let cert = params
+        .self_signed(&key_pair)
+        .context("Failed to self-sign local TLS certificate")?;
 
-    if !status.success() {
-        bail!("`openssl req` failed with status {status}");
-    }
+    fs::write(key_path, key_pair.serialize_pem())
+        .with_context(|| format!("Failed to write private key {}", key_path.display()))?;
+    fs::write(cert_path, cert.pem())
+        .with_context(|| format!("Failed to write certificate {}", cert_path.display()))?;
 
     #[cfg(unix)]
     {
@@ -127,4 +175,27 @@ fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
     rustls_pemfile::private_key(&mut reader)
         .with_context(|| format!("Failed to parse private key in {}", path.display()))?
         .ok_or_else(|| anyhow::anyhow!("No private key found in {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_and_loads_ecdsa_p256_tls_cert() {
+        let dir = std::env::temp_dir().join(format!(
+            "uzimouse_tls_test_{}",
+            std::process::id()
+        ));
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+
+        generate_self_signed(&dir, &cert_path, &key_path).expect("generate self-signed cert");
+        let _cfg = load_tls_config_from_files(&cert_path, &key_path)
+            .expect("load generated cert into rustls ServerConfig");
+
+        let _ = fs::remove_file(&cert_path);
+        let _ = fs::remove_file(&key_path);
+        let _ = fs::remove_dir(&dir);
+    }
 }

@@ -2,7 +2,7 @@
 
 Fast, zero-network, open-source keyboard-driven mouse control written in **Rust**.
 
-Designed with a platform-independent core engine (`src/core/`) and clean OS backends (`src/platform/linux/` implemented now; `src/platform/windows/` scaffolded for future Windows support).
+Designed with a platform-independent core engine (`src/core/`) and native OS backends for both **Linux (GNOME Wayland)** (`src/platform/linux/`) and **Windows 10/11** (`src/platform/windows/`).
 
 ## Controls
 
@@ -51,7 +51,18 @@ Open `https://<your-lan-ip>:8787` (or `https://<hostname>.local:8787`) from your
 - **`src/platform/linux/`** — `evdev` multi-keyboard reader (hotplug-aware, `EVIOCGRAB` only while active), `/dev/uinput` virtual absolute + relative mouse, D-Bus overlay client, and native `StatusNotifierItem` + `DBusMenu` system tray icon.
 - **`icons/`** — Minimalist 24×24 Cairo tray icons (`uzimouse-{ready,grid,free,paused}.png`) matching the `UziDrive`/`UziGamepad` visual style (bright silhouette + bottom-right status dot).
 - **`gnome-extension/uzimouse@andreusd/`** — Minimal GNOME Shell 45–53 Clutter/Cairo renderer over session D-Bus (`org.uzimouse.Overlay`) with zero network permissions and instant rendering above fullscreen windows.
-- **`src/platform/windows/`** — Trait scaffold for future Win32 (`SetWindowsHookExW` + `SendInput` + layered window) port.
+- **`src/platform/windows/`** — Win32 low-level keyboard hook (`WH_KEYBOARD_LL`), `SendInput` mouse & `KEYEVENTF_UNICODE` keyboard/clipboard injection, Per-Monitor V2 DPI-aware layered overlay window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`), and native `Shell_NotifyIconW` system tray + `HKCU\...\Run` autostart.
+
+## Installation (Windows 10 / 11)
+
+1. Build & install binary, default config (`%APPDATA%\uzimouse\config.toml`), and diagnostics:
+   ```powershell
+   .\scripts\install.ps1 -Autostart -StartNow
+   ```
+2. *(Optional, for LAN Phone Remote on port `8787`)* Allow inbound TCP `8787` on your Private network in an elevated PowerShell (or pass `-AddFirewallRule` to `install.ps1`):
+   ```powershell
+   New-NetFirewallRule -DisplayName "UziMouse LAN Remote" -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private -Action Allow
+   ```
 
 ## Installation (Fedora / GNOME Wayland)
 

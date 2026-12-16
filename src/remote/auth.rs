@@ -34,18 +34,7 @@ pub struct RemoteAuth {
 
 impl RemoteAuth {
     pub fn default_path() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return PathBuf::from(xdg)
-                    .join("uzimouse")
-                    .join("remote_auth.json");
-            }
-        }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".config")
-            .join("uzimouse")
-            .join("remote_auth.json")
+        crate::config::Config::config_dir().join("remote_auth.json")
     }
 
     pub fn load_or_create() -> Result<Self> {

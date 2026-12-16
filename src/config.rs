@@ -187,17 +187,39 @@ impl Default for StyleConfig {
 }
 
 impl Config {
-    pub fn default_path() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("uzimouse").join("config.toml");
+    /// Returns the OS-appropriate UziMouse configuration directory:
+    /// - Windows: `%APPDATA%\uzimouse` (fallback: `%USERPROFILE%\.config\uzimouse`)
+    /// - Linux/Unix: `$XDG_CONFIG_HOME/uzimouse` (fallback: `$HOME/.config/uzimouse`)
+    pub fn config_dir() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                if !appdata.is_empty() {
+                    return PathBuf::from(appdata).join("uzimouse");
+                }
             }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                if !profile.is_empty() {
+                    return PathBuf::from(profile).join(".config").join("uzimouse");
+                }
+            }
+            return PathBuf::from(".").join("uzimouse");
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".config")
-            .join("uzimouse")
-            .join("config.toml")
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.is_empty() {
+                    return PathBuf::from(xdg).join("uzimouse");
+                }
+            }
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            PathBuf::from(home).join(".config").join("uzimouse")
+        }
+    }
+
+    pub fn default_path() -> PathBuf {
+        Self::config_dir().join("config.toml")
     }
 
     pub fn load_or_default(path: Option<&Path>) -> Result<Self> {

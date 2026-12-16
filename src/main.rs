@@ -34,10 +34,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Run the UziMouse daemon (default command)
-    Run,
-    /// Check input permissions, /dev/uinput, GNOME extension, LAN remote, and monitor layout
+    Run {
+        /// Hide the console window on Windows (used for background / autostart launch)
+        #[arg(long, hide = true)]
+        hide_console: bool,
+    },
+    /// Check input hooks/permissions, overlay, LAN remote, and monitor layout
     Check,
-    /// Write default configuration file to ~/.config/uzimouse/config.toml
+    /// Write default configuration file
     InitConfig {
         /// Overwrite existing config file
         #[arg(long)]
@@ -78,8 +82,16 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg_path = cli.config.as_deref();
 
-    match cli.command.unwrap_or(Commands::Run) {
-        Commands::Run => run_daemon(cfg_path),
+    match cli.command.unwrap_or(Commands::Run { hide_console: false }) {
+        Commands::Run { hide_console } => {
+            #[cfg(target_os = "windows")]
+            if hide_console {
+                hide_windows_console();
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = hide_console;
+            run_daemon(cfg_path)
+        }
         Commands::Check => run_check(cfg_path),
         Commands::InitConfig { force } => {
             let path = Config::write_default(cfg_path, force)?;
@@ -526,12 +538,446 @@ fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-fn run_daemon(_cfg_path: Option<&std::path::Path>) -> Result<()> {
-    anyhow::bail!("Platform backend not implemented for this OS yet (Windows support planned)")
+#[cfg(target_os = "windows")]
+fn hide_windows_console() {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
+    use platform::windows::ensure_dpi_awareness;
+    use platform::windows::input::WinInputHandle;
+    use platform::windows::keyboard::WindowsKeyboardBackend;
+    use platform::windows::mouse::WindowsMouseBackend;
+    use platform::windows::overlay::WindowsOverlayBackend;
+    use platform::windows::tray::{TrayCommand, TrayHandle, TrayState};
+    use platform::KeyboardBackend;
+    use remote::auth::RemoteAuth;
+    use remote::protocol::RemoteAction;
+    use remote::server::{detect_lan_ip, RemoteServerHandle};
+
+    ensure_dpi_awareness();
+
+    let cfg = Config::load_or_default(cfg_path)?;
+    let remote_cfg = cfg.remote.clone();
+    let us_intl_dead_keys = remote_cfg.us_intl_dead_keys;
+    let tick_interval = Duration::from_secs_f64(1.0 / (cfg.free_mode.tick_hz.max(15) as f64));
+    let remote_auth = Arc::new(RemoteAuth::load_or_create()?);
+
+    info!("Starting UziMouse v{} (Windows)", env!("CARGO_PKG_VERSION"));
+    let mouse_inner = Arc::new(Mutex::new(WindowsMouseBackend::new()?));
+    let mut mouse = SharedMouse(Arc::clone(&mouse_inner));
+    let mut overlay = WindowsOverlayBackend::new()?;
+
+    // Dedicated sub-millisecond executor thread for LAN Remote mouse/keyboard events
+    let (remote_tx, remote_rx) = std::sync::mpsc::channel::<RemoteAction>();
+    let remote_mouse = Arc::clone(&mouse_inner);
+    let _remote_exec_thread = std::thread::Builder::new()
+        .name("uzimouse-remote-exec".to_string())
+        .spawn(move || {
+            let mut kbd = match WindowsKeyboardBackend::new() {
+                Ok(k) => Some(k),
+                Err(err) => {
+                    warn!("Keyboard injection unavailable for LAN Remote: {err:#}");
+                    None
+                }
+            };
+            while let Ok(action) = remote_rx.recv() {
+                match action {
+                    RemoteAction::Move { dx, dy } => {
+                        if let Ok(mut m) = remote_mouse.lock() {
+                            let _ = m.move_relative(dx, dy);
+                        }
+                    }
+                    RemoteAction::Click { button } => {
+                        if let Ok(mut m) = remote_mouse.lock() {
+                            let _ = m.click(button);
+                        }
+                    }
+                    RemoteAction::ButtonDown { button } => {
+                        if let Ok(mut m) = remote_mouse.lock() {
+                            let _ = m.button_down(button);
+                        }
+                    }
+                    RemoteAction::ButtonUp { button } => {
+                        if let Ok(mut m) = remote_mouse.lock() {
+                            let _ = m.button_up(button);
+                        }
+                    }
+                    RemoteAction::Scroll { dx, dy } => {
+                        if let Ok(mut m) = remote_mouse.lock() {
+                            let _ = m.scroll(dx, dy);
+                        }
+                    }
+                    RemoteAction::Type { text } => {
+                        if let Some(k) = &mut kbd {
+                            if let Err(err) = k.type_text(&text) {
+                                warn!("LAN Remote type_text error: {err:#}");
+                            }
+                        }
+                    }
+                    RemoteAction::TypeSecret { text } => {
+                        if let Some(k) = &mut kbd {
+                            if let Err(err) = k.type_secret(&text, us_intl_dead_keys) {
+                                warn!("LAN Remote type_secret error: {err:#}");
+                            }
+                        }
+                    }
+                    RemoteAction::Key { key } => {
+                        if let Some(k) = &mut kbd {
+                            if let Err(err) = k.press_named_key(&key) {
+                                warn!("LAN Remote key error ({key}): {err:#}");
+                            }
+                        }
+                    }
+                    RemoteAction::Combo { modifiers, key } => {
+                        if let Some(k) = &mut kbd {
+                            if let Err(err) = k.key_combo(&modifiers, &key) {
+                                warn!("LAN Remote combo error ({modifiers:?}+{key}): {err:#}");
+                            }
+                        }
+                    }
+                    RemoteAction::Clipboard { text } => {
+                        if let Some(k) = &mut kbd {
+                            if let Err(err) = k.set_clipboard(&text) {
+                                warn!("LAN Remote clipboard error: {err:#}");
+                            }
+                        }
+                    }
+                    RemoteAction::RunAction { .. } | RemoteAction::Ping => {}
+                }
+            }
+        })?;
+
+    let scheme = if remote_cfg.tls { "https" } else { "http" };
+    let lan_label = format!(
+        "{scheme}://{}:{}",
+        detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string()),
+        remote_cfg.port
+    );
+    let current_pin_display = || -> String {
+        if remote_cfg.require_pin {
+            remote_auth.pin()
+        } else {
+            String::new()
+        }
+    };
+
+    let mut remote_server: Option<RemoteServerHandle> = if remote_cfg.enabled {
+        match RemoteServerHandle::start(&remote_cfg, Arc::clone(&remote_auth), remote_tx.clone()) {
+            Ok(srv) => Some(srv),
+            Err(err) => {
+                warn!("Failed to start LAN Remote server: {err:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut tray = match TrayHandle::start() {
+        Ok(mut t) => {
+            t.set_remote_status(
+                remote_server.is_some(),
+                lan_label.clone(),
+                current_pin_display(),
+            );
+            Some(t)
+        }
+        Err(err) => {
+            warn!("Failed to start Windows system tray: {err:#}");
+            None
+        }
+    };
+
+    let mut input = WinInputHandle::start()?;
+    let mut engine = AppEngine::new(cfg);
+
+    let running = Arc::new(AtomicBool::new(true));
+    let r = Arc::clone(&running);
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })?;
+
+    info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
+
+    let mut last_tick = Instant::now();
+
+    while running.load(Ordering::SeqCst) {
+        // Process tray menu actions
+        if let Some(t) = &mut tray {
+            while let Ok(cmd) = t.commands.try_recv() {
+                match cmd {
+                    TrayCommand::TogglePause => {
+                        let next_paused = !engine.is_paused();
+                        info!(
+                            "UziMouse {}",
+                            if next_paused { "paused" } else { "resumed" }
+                        );
+                        if engine.set_paused(next_paused, &mut mouse, &mut overlay)
+                            == GrabTransition::Ungrab
+                        {
+                            input.set_grab(false);
+                        }
+                    }
+                    TrayCommand::ToggleRemote => {
+                        if let Some(mut srv) = remote_server.take() {
+                            srv.stop();
+                            t.set_remote_status(false, lan_label.clone(), current_pin_display());
+                        } else {
+                            match RemoteServerHandle::start(
+                                &remote_cfg,
+                                Arc::clone(&remote_auth),
+                                remote_tx.clone(),
+                            ) {
+                                Ok(srv) => {
+                                    let _ = srv.url();
+                                    remote_server = Some(srv);
+                                    t.set_remote_status(
+                                        true,
+                                        lan_label.clone(),
+                                        current_pin_display(),
+                                    );
+                                }
+                                Err(err) => {
+                                    warn!("Could not enable LAN Remote: {err:#}");
+                                    t.set_remote_status(
+                                        false,
+                                        lan_label.clone(),
+                                        current_pin_display(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    TrayCommand::ResetPin => match remote_auth.rotate() {
+                        Ok(new_pin) => {
+                            info!("Pairing PIN rotated (all previous devices revoked).");
+                            t.set_remote_status(
+                                remote_server.is_some(),
+                                lan_label.clone(),
+                                if remote_cfg.require_pin {
+                                    new_pin
+                                } else {
+                                    String::new()
+                                },
+                            );
+                        }
+                        Err(err) => warn!("Failed to rotate pairing PIN: {err:#}"),
+                    },
+                    TrayCommand::Quit => {
+                        info!("Quit requested from system tray.");
+                        running.store(false, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+
+        if !running.load(Ordering::SeqCst) {
+            break;
+        }
+
+        let timeout = if engine.mode() == AppMode::Free {
+            tick_interval
+        } else {
+            Duration::from_millis(50)
+        };
+
+        match input.events.recv_timeout(timeout) {
+            Ok(ev) => match engine.handle_key_event(ev, &mut mouse, &mut overlay) {
+                GrabTransition::Grab => {
+                    input.set_grab(true);
+                    last_tick = Instant::now();
+                }
+                GrabTransition::Ungrab => {
+                    input.set_grab(false);
+                }
+                GrabTransition::None => {}
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                warn!("Keyboard hook thread disconnected, exiting.");
+                break;
+            }
+        }
+
+        // Fail-safe inactivity auto-ungrab
+        if engine.check_timeout(Instant::now(), &mut mouse, &mut overlay)
+            == GrabTransition::Ungrab
+        {
+            input.set_grab(false);
+        }
+
+        if engine.mode() == AppMode::Free {
+            let now = Instant::now();
+            let dt = now.saturating_duration_since(last_tick).as_secs_f64();
+            if dt >= tick_interval.as_secs_f64() * 0.5 {
+                last_tick = now;
+                engine.tick_free_mode(dt, &mut mouse);
+            }
+        }
+
+        if let Some(t) = &mut tray {
+            let tray_state = if engine.is_paused() {
+                TrayState::Paused
+            } else {
+                match engine.mode() {
+                    AppMode::Idle => TrayState::Ready,
+                    AppMode::Grid => TrayState::Grid,
+                    AppMode::Free => TrayState::Free,
+                }
+            };
+            t.set_state(tray_state);
+        }
+    }
+
+    info!("Shutting down UziMouse cleanly...");
+    if let Some(mut srv) = remote_server.take() {
+        srv.stop();
+    }
+    input.set_grab(false);
+    engine.shutdown(&mut mouse, &mut overlay);
+    input.stop();
+    overlay.stop();
+    if let Some(mut t) = tray {
+        t.stop();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
+    use platform::windows::ensure_dpi_awareness;
+    use platform::windows::input::detect_windows_keyboard_layout;
+    use platform::windows::keyboard::WindowsKeyboardBackend;
+    use platform::windows::mouse::WindowsMouseBackend;
+    use platform::windows::overlay::{query_cursor_pos, query_monitors, WindowsOverlayBackend};
+    use platform::windows::tray::is_windows_autostart_enabled;
+    use remote::auth::RemoteAuth;
+    use remote::server::detect_lan_ip;
+    use remote::tls::tls_dir;
+
+    ensure_dpi_awareness();
+    println!("=== UziMouse Diagnostics (Windows) ===");
+
+    let path = cfg_path
+        .map(PathBuf::from)
+        .unwrap_or_else(Config::default_path);
+    let cfg = match Config::load_or_default(cfg_path) {
+        Ok(c) => {
+            println!(
+                "[OK] Config: {} ({})",
+                path.display(),
+                if path.exists() { "file" } else { "defaults" }
+            );
+            c
+        }
+        Err(e) => {
+            println!("[ERR] Config: {e:#}");
+            Config::default()
+        }
+    };
+
+    println!();
+    match WindowsMouseBackend::new() {
+        Ok(_) => println!("[OK] Win32 SendInput mouse: ready (DPI-aware virtual desktop)"),
+        Err(e) => println!("[ERR] Win32 SendInput mouse: {e:#}"),
+    }
+    match WindowsKeyboardBackend::new() {
+        Ok(_) => println!("[OK] Win32 SendInput keyboard: ready (KEYEVENTF_UNICODE + clipboard)"),
+        Err(e) => println!("[ERR] Win32 SendInput keyboard: {e:#}"),
+    }
+    match WindowsOverlayBackend::new() {
+        Ok(mut ov) => {
+            println!("[OK] Win32 layered overlay: ready (click-through topmost Per-Monitor V2)");
+            ov.stop();
+        }
+        Err(e) => println!("[ERR] Win32 layered overlay: {e:#}"),
+    }
+
+    println!();
+    match query_monitors() {
+        Ok(layout) => {
+            println!("[OK] Monitors detected ({}):", layout.monitors.len());
+            for m in &layout.monitors {
+                println!(
+                    "  Monitor {}: {}x{} at ({}, {}) scale={:.2}{}",
+                    m.index,
+                    m.rect.width,
+                    m.rect.height,
+                    m.rect.x,
+                    m.rect.y,
+                    m.scale,
+                    if m.primary { " [primary]" } else { "" }
+                );
+            }
+        }
+        Err(e) => println!("[WARN] Monitor layout query failed: {e:#}"),
+    }
+    if let Ok(p) = query_cursor_pos() {
+        println!("[OK] Current pointer: ({:.0}, {:.0})", p.x, p.y);
+    }
+    println!(
+        "[OK] Active keyboard layout: {:?} (config: {})",
+        detect_windows_keyboard_layout(),
+        cfg.grid.layout
+    );
+    println!(
+        "[OK] Start with Windows (HKCU Run): {}",
+        if is_windows_autostart_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+
+    println!();
+    let ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+    let scheme = if cfg.remote.tls { "https" } else { "http" };
+    println!(
+        "[OK] LAN Remote: {} -> {scheme}://{ip}:{} (TLS={}, PIN={})",
+        if cfg.remote.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        cfg.remote.port,
+        cfg.remote.tls,
+        cfg.remote.require_pin
+    );
+    println!("[OK] TLS directory: {}", tls_dir().display());
+    if cfg.remote.require_pin {
+        if let Ok(auth) = RemoteAuth::load_or_create() {
+            println!("[OK] Pairing PIN: {}", auth.pin());
+        }
+    }
+    if cfg.remote.enabled {
+        println!(
+            "     Note: To reach LAN Remote from your phone, allow TCP port {} in Windows Firewall (Private network):",
+            cfg.remote.port
+        );
+        println!(
+            "     New-NetFirewallRule -DisplayName \"UziMouse LAN Remote\" -Direction Inbound -Protocol TCP -LocalPort {} -Profile Private -Action Allow",
+            cfg.remote.port
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn run_daemon(_cfg_path: Option<&std::path::Path>) -> Result<()> {
+    anyhow::bail!("Platform backend not implemented for this OS yet")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn run_check(_cfg_path: Option<&std::path::Path>) -> Result<()> {
     anyhow::bail!("Platform diagnostics not implemented for this OS yet")
 }
