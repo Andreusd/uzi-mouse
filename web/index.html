@@ -1085,34 +1085,52 @@
       let maxTouchCount = 0;
       let gestureStartTime = 0;
       let totalMoveDist = 0;
-      let lastTapTime = 0;
+      let pendingTapTimer = null;
       let tapDragActive = false;
+      const TAP_DRAG_WINDOW_MS = 210;
+
+      function cancelPendingTap() {
+        if (pendingTapTimer !== null) {
+          clearTimeout(pendingTapTimer);
+          pendingTapTimer = null;
+          return true;
+        }
+        return false;
+      }
 
       trackpad.addEventListener("touchstart", (e) => {
         e.preventDefault();
         const now = performance.now();
+        const padTouches = e.targetTouches;
         if (activeTouches.size === 0) {
           maxTouchCount = 0;
           gestureStartTime = now;
           totalMoveDist = 0;
 
-          if (e.touches.length === 1 && now - lastTapTime < 260) {
+          // If a second touch lands during the single-tap commit window, promote it
+          // into tap-and-drag WITHOUT emitting Tap 1's click first (prevents Windows
+          // from turning drag into a double-click / maximize / open!).
+          if (padTouches.length === 1 && !dragLocked && cancelPendingTap()) {
             tapDragActive = true;
             send({ type: "button_down", button: "left" });
             setDragUI(true);
             vibrate(14);
           }
+        } else {
+          // Multi-touch gesture cancels any pending single tap
+          cancelPendingTap();
         }
         for (const t of e.changedTouches) {
           activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
         }
-        maxTouchCount = Math.max(maxTouchCount, e.touches.length);
+        maxTouchCount = Math.max(maxTouchCount, padTouches.length);
       }, { passive: false });
 
       trackpad.addEventListener("touchmove", (e) => {
         e.preventDefault();
-        if (e.touches.length === 1) {
-          const t = e.touches[0];
+        const padTouches = e.targetTouches;
+        if (padTouches.length === 1) {
+          const t = padTouches[0];
           const prev = activeTouches.get(t.identifier);
           if (prev) {
             const rawDx = t.clientX - prev.x;
@@ -1136,9 +1154,9 @@
             }
           }
           activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
-        } else if (e.touches.length === 2) {
+        } else if (padTouches.length === 2) {
           let sumDx = 0, sumDy = 0, count = 0;
-          for (const t of e.touches) {
+          for (const t of padTouches) {
             const prev = activeTouches.get(t.identifier);
             if (prev) {
               sumDx += t.clientX - prev.x;
@@ -1170,18 +1188,35 @@
         for (const t of e.changedTouches) {
           activeTouches.delete(t.identifier);
         }
-        if (e.touches.length === 0) {
+        if (e.targetTouches.length === 0) {
           const dt = performance.now() - gestureStartTime;
           if (tapDragActive) {
             tapDragActive = false;
             send({ type: "button_up", button: "left" });
             setDragUI(dragLocked);
+            // If user lifted quickly without dragging, complete the second click of a double-click!
+            if (maxTouchCount === 1 && dt < 220 && totalMoveDist < 12) {
+              send({ type: "click", button: "left" });
+              vibrate(10);
+            }
           } else if (dt < 230 && totalMoveDist < 12) {
             if (maxTouchCount === 1) {
-              send({ type: "click", button: "left" });
-              lastTapTime = performance.now();
-              vibrate(10);
+              if (dragLocked) {
+                dragLocked = false;
+                send({ type: "button_up", button: "left" });
+                setDragUI(false);
+                vibrate(10);
+              } else {
+                // Delay single-click briefly so a fast double-tap-and-hold promotes cleanly to drag
+                cancelPendingTap();
+                pendingTapTimer = setTimeout(() => {
+                  pendingTapTimer = null;
+                  send({ type: "click", button: "left" });
+                }, TAP_DRAG_WINDOW_MS);
+                vibrate(10);
+              }
             } else if (maxTouchCount === 2) {
+              cancelPendingTap();
               send({ type: "click", button: "right" });
               vibrate(14);
             }
