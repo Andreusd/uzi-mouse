@@ -670,7 +670,6 @@
         <span id="statusText">Connecting...</span>
       </div>
       <div class="top-actions">
-        <button id="sensBtn" class="pill-btn" title="Trackpad Speed">1.4x</button>
         <button id="actionsToggle" class="pill-btn hidden" title="Custom Actions">⚡</button>
         <button id="mediaToggle" class="pill-btn" title="PC Media Controls">🎵</button>
         <button id="fnToggle" class="pill-btn" title="Function Keys (F1–F12)">Fn</button>
@@ -705,6 +704,18 @@
 
       <div class="opt-section">
         <div class="action-group-title">Trackpad &amp; Gestures</div>
+        <div class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Trackpad speed</span>
+            <span class="opt-sub">Cursor movement sensitivity</span>
+          </span>
+          <div class="seg-group" id="optTrackpadSpeed">
+            <button type="button" class="seg-btn" data-idx="0">0.9x</button>
+            <button type="button" class="seg-btn active" data-idx="1">1.4x</button>
+            <button type="button" class="seg-btn" data-idx="2">2.1x</button>
+            <button type="button" class="seg-btn" data-idx="3">3.0x</button>
+          </div>
+        </div>
         <label class="opt-row">
           <span class="opt-text">
             <span class="opt-label">Reverse (natural) scrolling</span>
@@ -928,6 +939,7 @@
       const optionsDrawer = document.getElementById("optionsDrawer");
       const optTypingMode = document.getElementById("optTypingMode");
       const optHideKbOnMove = document.getElementById("optHideKbOnMove");
+      const optTrackpadSpeed = document.getElementById("optTrackpadSpeed");
       const optReverseScroll = document.getElementById("optReverseScroll");
       const optScrollSpeed = document.getElementById("optScrollSpeed");
       const optTapToClick = document.getElementById("optTapToClick");
@@ -938,7 +950,6 @@
       const optShowRail = document.getElementById("optShowRail");
       const optShowHints = document.getElementById("optShowHints");
       const optForgetPin = document.getElementById("optForgetPin");
-      const sensBtn = document.getElementById("sensBtn");
       const btnLeft = document.getElementById("btnLeft");
       const btnMiddle = document.getElementById("btnMiddle");
       const btnRight = document.getElementById("btnRight");
@@ -963,7 +974,6 @@
       const sensLevels = [0.9, 1.4, 2.1, 3.0];
       let sensIdx = Number(localStorage.getItem("uzimouse_sens_idx") ?? 1);
       if (isNaN(sensIdx) || sensIdx < 0 || sensIdx >= sensLevels.length) sensIdx = 1;
-      sensBtn.textContent = `${sensLevels[sensIdx]}x`;
 
       const scrollSpeedMap = { slow: 0.6, normal: 1.0, fast: 1.8 };
       let hideKbOnMove = localStorage.getItem("uzimouse_hide_kb_on_move") === "1";
@@ -995,6 +1005,9 @@
         padHint.classList.toggle("hidden", !showHints);
         optTypingMode.querySelectorAll(".seg-btn").forEach((b) => {
           b.classList.toggle("active", (b.dataset.val === "live") === liveMode);
+        });
+        optTrackpadSpeed.querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.idx) === sensIdx);
         });
         optScrollSpeed.querySelectorAll(".seg-btn").forEach((b) => {
           b.classList.toggle("active", b.dataset.val === scrollSpeedKey);
@@ -1236,13 +1249,6 @@
         .catch(() => connect());
 
       // Header toggles
-      sensBtn.addEventListener("click", () => {
-        sensIdx = (sensIdx + 1) % sensLevels.length;
-        localStorage.setItem("uzimouse_sens_idx", String(sensIdx));
-        sensBtn.textContent = `${sensLevels[sensIdx]}x`;
-        toast(`Speed: ${sensLevels[sensIdx]}x`);
-      });
-
       mediaToggle.addEventListener("click", () => {
         const open = mediaBar.classList.toggle("open");
         mediaToggle.classList.toggle("active", open);
@@ -1278,6 +1284,19 @@
           updateInputAppearance();
           vibrate(10);
           toast(liveMode ? "Live typing mode" : "Draft & send mode");
+        });
+      });
+
+      optTrackpadSpeed.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.idx);
+          if (!isNaN(idx) && idx >= 0 && idx < sensLevels.length) {
+            sensIdx = idx;
+            localStorage.setItem("uzimouse_sens_idx", String(sensIdx));
+            applyOptionsUI();
+            vibrate(10);
+            toast(`Trackpad speed: ${sensLevels[sensIdx]}x`);
+          }
         });
       });
 
