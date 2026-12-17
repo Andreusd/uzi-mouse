@@ -4,15 +4,16 @@ use anyhow::Result;
 use evdev::{Device, InputEventKind, Key, RelativeAxisType};
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+use nix::sys::eventfd::{EfdFlags, EventFd};
 use std::collections::HashMap;
 use std::fs;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, warn};
 
 pub const VIRTUAL_DEVICE_PREFIX: &str = "UziMouse-";
@@ -127,6 +128,7 @@ fn set_nonblocking(dev: &Device) -> Result<()> {
 pub struct EvdevInputHandle {
     pub events: Receiver<InputMessage>,
     cmd_tx: Sender<InputCommand>,
+    wake_efd: Arc<EventFd>,
     running: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -135,18 +137,24 @@ impl EvdevInputHandle {
     pub fn start() -> Result<Self> {
         let (ev_tx, ev_rx) = mpsc::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel();
+        let wake_efd = Arc::new(EventFd::from_value_and_flags(
+            0,
+            EfdFlags::EFD_NONBLOCK | EfdFlags::EFD_CLOEXEC,
+        )?);
+        let wake_clone = Arc::clone(&wake_efd);
         let running = Arc::new(AtomicBool::new(true));
         let running_clone = Arc::clone(&running);
 
         let thread = thread::Builder::new()
             .name("uzimouse-evdev".to_string())
             .spawn(move || {
-                run_evdev_loop(ev_tx, cmd_rx, running_clone);
+                run_evdev_loop(ev_tx, cmd_rx, wake_clone, running_clone);
             })?;
 
         Ok(Self {
             events: ev_rx,
             cmd_tx,
+            wake_efd,
             running,
             thread: Some(thread),
         })
@@ -159,11 +167,13 @@ impl EvdevInputHandle {
             InputCommand::Ungrab
         };
         let _ = self.cmd_tx.send(cmd);
+        let _ = self.wake_efd.write(1);
     }
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
         let _ = self.cmd_tx.send(InputCommand::Shutdown);
+        let _ = self.wake_efd.write(1);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -182,14 +192,22 @@ struct ManagedKeyboard {
     grabbed: bool,
 }
 
+const HOTPLUG_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+fn input_dir_mtime() -> Option<SystemTime> {
+    fs::metadata("/dev/input").ok()?.modified().ok()
+}
+
 fn run_evdev_loop(
     ev_tx: Sender<InputMessage>,
     cmd_rx: Receiver<InputCommand>,
+    wake_efd: Arc<EventFd>,
     running: Arc<AtomicBool>,
 ) {
     let mut devices: HashMap<PathBuf, ManagedKeyboard> = HashMap::new();
     let mut want_grab = false;
     let mut last_scan = Instant::now() - Duration::from_secs(10);
+    let mut last_dir_mtime: Option<SystemTime> = None;
 
     while running.load(Ordering::SeqCst) {
         // 1. Process commands (Grab / Ungrab / Shutdown)
@@ -210,48 +228,71 @@ fn run_evdev_loop(
             }
         }
 
-        // 2. Periodically scan `/dev/input/event*` for hotplugged keyboards
-        if last_scan.elapsed() >= Duration::from_secs(2) {
-            scan_and_attach(&mut devices, want_grab);
+        // 2. Scan `/dev/input/event*` for hotplugged keyboards only when /dev/input changes
+        if last_scan.elapsed() >= HOTPLUG_SCAN_INTERVAL {
+            let cur_mtime = input_dir_mtime();
+            if devices.is_empty() || cur_mtime.is_none() || cur_mtime != last_dir_mtime {
+                scan_and_attach(&mut devices, want_grab);
+                last_dir_mtime = cur_mtime;
+            }
             last_scan = Instant::now();
         }
 
-        if devices.is_empty() {
-            thread::sleep(Duration::from_millis(50));
-            continue;
-        }
+        // 3. Event-driven poll over wake_efd + all open keyboard fds.
+        // Wakes in <0.1ms on any keypress or Grab/Ungrab/Shutdown command;
+        // sleeps cleanly up to HOTPLUG_SCAN_INTERVAL when idle.
+        let remaining_ms = HOTPLUG_SCAN_INTERVAL
+            .saturating_sub(last_scan.elapsed())
+            .as_millis()
+            .clamp(50, 2000) as u16;
 
-        // 3. Poll all open keyboard fds with a short 8ms timeout
         let paths: Vec<PathBuf> = devices.keys().cloned().collect();
-        let ready_paths: Vec<PathBuf> = {
-            let mut poll_fds: Vec<PollFd<'_>> = paths
-                .iter()
-                .filter_map(|p| devices.get(p))
-                .map(|mk| {
+        let (woke_by_cmd, ready_paths): (bool, Vec<PathBuf>) = {
+            let mut poll_fds: Vec<PollFd<'_>> = Vec::with_capacity(paths.len() + 1);
+            poll_fds.push(PollFd::new(wake_efd.as_fd(), PollFlags::POLLIN));
+            for p in &paths {
+                if let Some(mk) = devices.get(p) {
                     // SAFETY: `mk.device` lives in `devices` for the entire duration of `poll`.
                     let bfd = unsafe { BorrowedFd::borrow_raw(mk.device.as_raw_fd()) };
-                    PollFd::new(bfd, PollFlags::POLLIN)
-                })
-                .collect();
+                    poll_fds.push(PollFd::new(bfd, PollFlags::POLLIN));
+                }
+            }
 
-            match poll(&mut poll_fds, PollTimeout::from(8u16)) {
-                Ok(n) if n > 0 => poll_fds
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, pfd)| {
-                        let rev = pfd.revents()?;
-                        if rev.intersects(
-                            PollFlags::POLLIN | PollFlags::POLLERR | PollFlags::POLLHUP,
-                        ) {
-                            paths.get(i).cloned()
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-                _ => Vec::new(),
+            match poll(&mut poll_fds, PollTimeout::from(remaining_ms)) {
+                Ok(n) if n > 0 => {
+                    let cmd_ready = poll_fds
+                        .first()
+                        .and_then(|pfd| pfd.revents())
+                        .map(|rev| rev.intersects(PollFlags::POLLIN))
+                        .unwrap_or(false);
+                    let ready = poll_fds
+                        .iter()
+                        .skip(1)
+                        .enumerate()
+                        .filter_map(|(i, pfd)| {
+                            let rev = pfd.revents()?;
+                            if rev.intersects(
+                                PollFlags::POLLIN | PollFlags::POLLERR | PollFlags::POLLHUP,
+                            ) {
+                                paths.get(i).cloned()
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    (cmd_ready, ready)
+                }
+                _ => (false, Vec::new()),
             }
         };
+
+        if woke_by_cmd {
+            let _ = wake_efd.read();
+        }
+
+        if ready_paths.is_empty() {
+            continue;
+        }
 
         // 4. Read events from ready devices
         let mut dead_paths = Vec::new();

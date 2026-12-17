@@ -475,10 +475,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
             break;
         }
 
-        let timeout = if engine.mode() == AppMode::Free {
-            tick_interval
-        } else {
-            Duration::from_millis(50)
+        let timeout = match engine.mode() {
+            AppMode::Free => tick_interval,
+            AppMode::Grid => Duration::from_millis(50),
+            AppMode::Idle => Duration::from_millis(200),
         };
 
         match input.events.recv_timeout(timeout) {
@@ -919,10 +919,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
             break;
         }
 
-        let timeout = if engine.mode() == AppMode::Free {
-            tick_interval
-        } else {
-            Duration::from_millis(50)
+        let timeout = match engine.mode() {
+            AppMode::Free => tick_interval,
+            AppMode::Grid => Duration::from_millis(50),
+            AppMode::Idle => Duration::from_millis(200),
         };
 
         match input.events.recv_timeout(timeout) {
