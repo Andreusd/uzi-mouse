@@ -1118,6 +1118,29 @@
         }
       });
 
+      // When Android's Back/hide-keyboard button collapses the soft keyboard without blurring
+      // the text input, clear lingering focus so subsequent trackpad touches don't re-open it.
+      // (Intentionally does NOT blur on trackpad touch so you can use both simultaneously.)
+      function dismissKeyboard() {
+        if (document.activeElement === kbInput) {
+          kbInput.blur();
+        }
+      }
+
+      if (window.visualViewport) {
+        let lastVw = window.visualViewport.width;
+        let lastVh = window.visualViewport.height;
+        window.visualViewport.addEventListener("resize", () => {
+          const vw = window.visualViewport.width;
+          const vh = window.visualViewport.height;
+          if (Math.abs(vw - lastVw) < 10 && vh - lastVh > 120) {
+            dismissKeyboard();
+          }
+          lastVw = vw;
+          lastVh = vh;
+        });
+      }
+
       // --- Multi-touch Trackpad ---
       let remX = 0, remY = 0;
       let scrollAccX = 0, scrollAccY = 0;
