@@ -93,7 +93,7 @@
     .top-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex-shrink: 0;
     }
 
@@ -102,7 +102,7 @@
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 10px;
-      padding: 7px 10px;
+      padding: 7px 8px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -141,6 +141,155 @@
     .fn-bar .kbtn {
       padding: 8px 4px;
       text-align: center;
+    }
+
+    /* Collapsible options drawer */
+    .options-drawer {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 52dvh;
+      overflow-y: auto;
+      padding: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      flex-shrink: 0;
+      touch-action: pan-y;
+    }
+
+    .options-drawer.open {
+      display: flex;
+    }
+
+    .opt-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .opt-section + .opt-section {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+
+    .opt-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 3px 2px;
+      cursor: pointer;
+    }
+
+    .opt-row.disabled {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    .opt-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .opt-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .opt-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .seg-group {
+      display: flex;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .seg-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      border-radius: 7px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .seg-btn.active {
+      background: rgba(59, 142, 255, 0.28);
+      color: #ffffff;
+    }
+
+    .opt-action-btn {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: #fca5a5;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .opt-action-btn:active {
+      background: rgba(239, 68, 68, 0.2);
+      border-color: var(--red);
+    }
+
+    .switch {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .switch-track {
+      position: absolute;
+      inset: 0;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      transition: background 0.18s, border-color 0.18s;
+    }
+
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: transform 0.18s, background 0.18s;
+    }
+
+    .switch input:checked + .switch-track {
+      background: rgba(59, 142, 255, 0.3);
+      border-color: var(--accent);
+    }
+
+    .switch input:checked + .switch-track::after {
+      transform: translateX(18px);
+      background: #ffffff;
     }
 
     /* Collapsible custom actions drawer (populated dynamically from server config) */
@@ -525,7 +674,127 @@
         <button id="actionsToggle" class="pill-btn hidden" title="Custom Actions">⚡</button>
         <button id="mediaToggle" class="pill-btn" title="PC Media Controls">🎵</button>
         <button id="fnToggle" class="pill-btn" title="Function Keys (F1–F12)">Fn</button>
-        <button id="modeToggle" class="pill-btn active" title="Toggle Live typing vs Draft & Send">Live</button>
+        <button id="optionsToggle" class="pill-btn" title="Options">⚙️</button>
+      </div>
+    </div>
+
+    <div id="optionsDrawer" class="options-drawer">
+      <div class="opt-section">
+        <div class="action-group-title">Typing</div>
+        <div class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Typing mode</span>
+            <span class="opt-sub">Send keystrokes live or draft first</span>
+          </span>
+          <div class="seg-group" id="optTypingMode">
+            <button type="button" class="seg-btn active" data-val="live">Live</button>
+            <button type="button" class="seg-btn" data-val="draft">Draft</button>
+          </div>
+        </div>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Hide keyboard on trackpad move</span>
+            <span class="opt-sub">Collapse soft keyboard when moving or scrolling</span>
+          </span>
+          <span class="switch">
+            <input id="optHideKbOnMove" type="checkbox" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="opt-section">
+        <div class="action-group-title">Trackpad &amp; Gestures</div>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Reverse (natural) scrolling</span>
+            <span class="opt-sub">Flip 2-finger and scroll-rail direction</span>
+          </span>
+          <span class="switch">
+            <input id="optReverseScroll" type="checkbox" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <div class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Scroll speed</span>
+            <span class="opt-sub">2-finger scroll &amp; right rail multiplier</span>
+          </span>
+          <div class="seg-group" id="optScrollSpeed">
+            <button type="button" class="seg-btn" data-val="slow">Slow</button>
+            <button type="button" class="seg-btn active" data-val="normal">Med</button>
+            <button type="button" class="seg-btn" data-val="fast">Fast</button>
+          </div>
+        </div>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Tap-to-click</span>
+            <span class="opt-sub">1-finger left click, 2-finger right click</span>
+          </span>
+          <span class="switch">
+            <input id="optTapToClick" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="opt-row" id="rowDoubleTapDrag">
+          <span class="opt-text">
+            <span class="opt-label">Double-tap &amp; hold to drag</span>
+            <span class="opt-sub">Turn off for instant single-tap click (no delay)</span>
+          </span>
+          <span class="switch">
+            <input id="optDoubleTapDrag" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="opt-section">
+        <div class="action-group-title">Display &amp; Device</div>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Keep screen awake</span>
+            <span class="opt-sub">Prevent phone sleep while remote is open</span>
+          </span>
+          <span class="switch">
+            <input id="optKeepAwake" type="checkbox" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Haptic feedback</span>
+            <span class="opt-sub">Vibrate on clicks, keys, and actions</span>
+          </span>
+          <span class="switch">
+            <input id="optHaptics" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Show right scroll rail</span>
+            <span class="opt-sub">Hide for a wider full-width trackpad</span>
+          </span>
+          <span class="switch">
+            <input id="optShowRail" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-text">
+            <span class="opt-label">Show gesture hints</span>
+            <span class="opt-sub">Display helper text inside the trackpad</span>
+          </span>
+          <span class="switch">
+            <input id="optShowHints" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="opt-section">
+        <div class="action-group-title">Connection</div>
+        <button type="button" id="optForgetPin" class="opt-action-btn">Forget pairing / Re-enter PIN</button>
       </div>
     </div>
 
@@ -595,7 +864,7 @@
 
     <div class="pad-wrap">
       <div id="trackpad" class="trackpad">
-        <div class="pad-hint">
+        <div id="padHint" class="pad-hint">
           1-finger: Move · Tap: Left Click<br />
           Double-tap &amp; hold: Drag<br />
           2-finger: Right Click &amp; Scroll
@@ -643,6 +912,7 @@
       const statusDot = document.getElementById("statusDot");
       const statusText = document.getElementById("statusText");
       const trackpad = document.getElementById("trackpad");
+      const padHint = document.getElementById("padHint");
       const scrollRail = document.getElementById("scrollRail");
       const kbInput = document.getElementById("kbInput");
       const secretToggle = document.getElementById("secretToggle");
@@ -654,7 +924,20 @@
       const fnBar = document.getElementById("fnBar");
       const actionsToggle = document.getElementById("actionsToggle");
       const actionsDrawer = document.getElementById("actionsDrawer");
-      const modeToggle = document.getElementById("modeToggle");
+      const optionsToggle = document.getElementById("optionsToggle");
+      const optionsDrawer = document.getElementById("optionsDrawer");
+      const optTypingMode = document.getElementById("optTypingMode");
+      const optHideKbOnMove = document.getElementById("optHideKbOnMove");
+      const optReverseScroll = document.getElementById("optReverseScroll");
+      const optScrollSpeed = document.getElementById("optScrollSpeed");
+      const optTapToClick = document.getElementById("optTapToClick");
+      const optDoubleTapDrag = document.getElementById("optDoubleTapDrag");
+      const rowDoubleTapDrag = document.getElementById("rowDoubleTapDrag");
+      const optKeepAwake = document.getElementById("optKeepAwake");
+      const optHaptics = document.getElementById("optHaptics");
+      const optShowRail = document.getElementById("optShowRail");
+      const optShowHints = document.getElementById("optShowHints");
+      const optForgetPin = document.getElementById("optForgetPin");
       const sensBtn = document.getElementById("sensBtn");
       const btnLeft = document.getElementById("btnLeft");
       const btnMiddle = document.getElementById("btnMiddle");
@@ -682,10 +965,80 @@
       if (isNaN(sensIdx) || sensIdx < 0 || sensIdx >= sensLevels.length) sensIdx = 1;
       sensBtn.textContent = `${sensLevels[sensIdx]}x`;
 
+      const scrollSpeedMap = { slow: 0.6, normal: 1.0, fast: 1.8 };
+      let hideKbOnMove = localStorage.getItem("uzimouse_hide_kb_on_move") === "1";
+      let reverseScroll = localStorage.getItem("uzimouse_reverse_scroll") === "1";
+      let scrollSpeedKey = localStorage.getItem("uzimouse_scroll_speed") || "normal";
+      if (!scrollSpeedMap[scrollSpeedKey]) scrollSpeedKey = "normal";
+      let tapToClick = localStorage.getItem("uzimouse_tap_to_click") !== "0";
+      let doubleTapDrag = localStorage.getItem("uzimouse_double_tap_drag") !== "0";
+      let keepAwake = localStorage.getItem("uzimouse_keep_awake") === "1";
+      let hapticsEnabled = localStorage.getItem("uzimouse_haptics") !== "0";
+      let showRail = localStorage.getItem("uzimouse_show_rail") !== "0";
+      let showHints = localStorage.getItem("uzimouse_show_hints") !== "0";
+      liveMode = localStorage.getItem("uzimouse_live_mode") !== "0";
+
+      let wakeLockSentinel = null;
+
+      function applyOptionsUI() {
+        optHideKbOnMove.checked = hideKbOnMove;
+        optReverseScroll.checked = reverseScroll;
+        optTapToClick.checked = tapToClick;
+        optDoubleTapDrag.checked = doubleTapDrag;
+        optDoubleTapDrag.disabled = !tapToClick;
+        rowDoubleTapDrag.classList.toggle("disabled", !tapToClick);
+        optKeepAwake.checked = keepAwake;
+        optHaptics.checked = hapticsEnabled;
+        optShowRail.checked = showRail;
+        optShowHints.checked = showHints;
+        scrollRail.classList.toggle("hidden", !showRail);
+        padHint.classList.toggle("hidden", !showHints);
+        optTypingMode.querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.toggle("active", (b.dataset.val === "live") === liveMode);
+        });
+        optScrollSpeed.querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.val === scrollSpeedKey);
+        });
+      }
+
+      async function syncWakeLock(interactive = false) {
+        if (!keepAwake) {
+          if (wakeLockSentinel) {
+            try { await wakeLockSentinel.release(); } catch {}
+            wakeLockSentinel = null;
+          }
+          return;
+        }
+        if (!("wakeLock" in navigator) || !navigator.wakeLock) {
+          if (interactive) {
+            keepAwake = false;
+            localStorage.setItem("uzimouse_keep_awake", "0");
+            applyOptionsUI();
+            toast("Wake Lock not supported on this browser");
+          }
+          return;
+        }
+        if (wakeLockSentinel || document.visibilityState !== "visible") return;
+        try {
+          wakeLockSentinel = await navigator.wakeLock.request("screen");
+          wakeLockSentinel.addEventListener("release", () => {
+            wakeLockSentinel = null;
+          });
+        } catch {
+          // May require HTTPS or a user gesture; will retry on visibility/gesture
+        }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && keepAwake) {
+          syncWakeLock(false);
+        }
+      });
+
       const stickyMods = new Set();
 
       function vibrate(ms = 10) {
-        if (navigator.vibrate) navigator.vibrate(ms);
+        if (hapticsEnabled && navigator.vibrate) navigator.vibrate(ms);
       }
 
       let toastTimer = null;
@@ -905,6 +1258,120 @@
         actionsToggle.classList.toggle("active", open);
       });
 
+      optionsToggle.addEventListener("click", () => {
+        const open = optionsDrawer.classList.toggle("open");
+        optionsToggle.classList.toggle("active", open);
+      });
+
+      optHideKbOnMove.addEventListener("change", () => {
+        hideKbOnMove = optHideKbOnMove.checked;
+        localStorage.setItem("uzimouse_hide_kb_on_move", hideKbOnMove ? "1" : "0");
+        vibrate(10);
+        toast(hideKbOnMove ? "Hide keyboard on move: ON" : "Hide keyboard on move: OFF");
+      });
+
+      optTypingMode.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          liveMode = btn.dataset.val === "live";
+          localStorage.setItem("uzimouse_live_mode", liveMode ? "1" : "0");
+          applyOptionsUI();
+          updateInputAppearance();
+          vibrate(10);
+          toast(liveMode ? "Live typing mode" : "Draft & send mode");
+        });
+      });
+
+      optReverseScroll.addEventListener("change", () => {
+        reverseScroll = optReverseScroll.checked;
+        localStorage.setItem("uzimouse_reverse_scroll", reverseScroll ? "1" : "0");
+        vibrate(10);
+        toast(reverseScroll ? "Reverse scrolling: ON" : "Reverse scrolling: OFF");
+      });
+
+      optScrollSpeed.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          scrollSpeedKey = btn.dataset.val;
+          localStorage.setItem("uzimouse_scroll_speed", scrollSpeedKey);
+          applyOptionsUI();
+          vibrate(10);
+          toast(`Scroll speed: ${btn.textContent}`);
+        });
+      });
+
+      optTapToClick.addEventListener("change", () => {
+        tapToClick = optTapToClick.checked;
+        localStorage.setItem("uzimouse_tap_to_click", tapToClick ? "1" : "0");
+        applyOptionsUI();
+        vibrate(10);
+        toast(tapToClick ? "Tap-to-click: ON" : "Tap-to-click: OFF");
+      });
+
+      optDoubleTapDrag.addEventListener("change", () => {
+        doubleTapDrag = optDoubleTapDrag.checked;
+        localStorage.setItem("uzimouse_double_tap_drag", doubleTapDrag ? "1" : "0");
+        vibrate(10);
+        toast(doubleTapDrag ? "Double-tap drag: ON" : "Double-tap drag: OFF (instant tap)");
+      });
+
+      optKeepAwake.addEventListener("change", async () => {
+        keepAwake = optKeepAwake.checked;
+        localStorage.setItem("uzimouse_keep_awake", keepAwake ? "1" : "0");
+        vibrate(10);
+        await syncWakeLock(true);
+        if (optKeepAwake.checked === keepAwake) {
+          toast(keepAwake ? "Keep screen awake: ON" : "Keep screen awake: OFF");
+        }
+      });
+
+      optHaptics.addEventListener("change", () => {
+        hapticsEnabled = optHaptics.checked;
+        localStorage.setItem("uzimouse_haptics", hapticsEnabled ? "1" : "0");
+        if (hapticsEnabled) vibrate(12);
+        toast(hapticsEnabled ? "Haptic feedback: ON" : "Haptic feedback: OFF");
+      });
+
+      optShowRail.addEventListener("change", () => {
+        showRail = optShowRail.checked;
+        localStorage.setItem("uzimouse_show_rail", showRail ? "1" : "0");
+        applyOptionsUI();
+        vibrate(10);
+      });
+
+      optShowHints.addEventListener("change", () => {
+        showHints = optShowHints.checked;
+        localStorage.setItem("uzimouse_show_hints", showHints ? "1" : "0");
+        applyOptionsUI();
+        vibrate(10);
+      });
+
+      optForgetPin.addEventListener("click", () => {
+        if (!requirePin) {
+          toast("PIN auth is disabled on this PC");
+          return;
+        }
+        vibrate(14);
+        authToken = "";
+        localStorage.removeItem("uzimouse_token");
+        clearTimeout(reconnectTimer);
+        optionsDrawer.classList.remove("open");
+        optionsToggle.classList.remove("active");
+        if (ws) {
+          ws.onclose = null;
+          ws.close();
+          ws = null;
+        }
+        statusDot.classList.remove("ok");
+        statusText.textContent = "Pairing required";
+        showPinModal("Enter the 6-digit PIN to pair.");
+      });
+
+      applyOptionsUI();
+      updateInputAppearance();
+      if (keepAwake) {
+        syncWakeLock(false);
+        document.addEventListener("touchstart", () => syncWakeLock(false), { once: true, passive: true });
+      }
+
       let confirmPendingId = null;
       let confirmTimer = null;
 
@@ -978,14 +1445,6 @@
           actionsDrawer.appendChild(section);
         }
       }
-
-      modeToggle.addEventListener("click", () => {
-        liveMode = !liveMode;
-        modeToggle.textContent = liveMode ? "Live" : "Draft";
-        modeToggle.classList.toggle("active", liveMode);
-        updateInputAppearance();
-        toast(liveMode ? "Live typing mode" : "Draft & send mode");
-      });
 
       secretToggle.addEventListener("click", () => {
         secretMode = !secretMode;
@@ -1173,7 +1632,7 @@
           // If a second touch lands during the single-tap commit window, promote it
           // into tap-and-drag WITHOUT emitting Tap 1's click first (prevents Windows
           // from turning drag into a double-click / maximize / open!).
-          if (padTouches.length === 1 && !dragLocked && cancelPendingTap()) {
+          if (tapToClick && doubleTapDrag && padTouches.length === 1 && !dragLocked && cancelPendingTap()) {
             tapDragActive = true;
             send({ type: "button_down", button: "left" });
             setDragUI(true);
@@ -1213,6 +1672,7 @@
             remY -= dy;
 
             if (dx !== 0 || dy !== 0) {
+              if (hideKbOnMove && totalMoveDist > 4) dismissKeyboard();
               send({ type: "move", dx, dy });
             }
           }
@@ -1233,14 +1693,17 @@
             const avgDy = sumDy / count;
             totalMoveDist += Math.hypot(avgDx, avgDy);
 
-            scrollAccY += avgDy / 22;
-            scrollAccX += avgDx / 28;
+            const scrollMult = scrollSpeedMap[scrollSpeedKey] || 1.0;
+            scrollAccY += (avgDy * scrollMult) / 22;
+            scrollAccX += (avgDx * scrollMult) / 28;
             const sy = Math.trunc(scrollAccY);
             const sx = Math.trunc(scrollAccX);
             scrollAccY -= sy;
             scrollAccX -= sx;
             if (sy !== 0 || sx !== 0) {
-              send({ type: "scroll", dx: -sx, dy: sy });
+              if (hideKbOnMove && totalMoveDist > 4) dismissKeyboard();
+              const dir = reverseScroll ? -1 : 1;
+              send({ type: "scroll", dx: -sx * dir, dy: sy * dir });
             }
           }
         }
@@ -1269,16 +1732,20 @@
                 send({ type: "button_up", button: "left" });
                 setDragUI(false);
                 vibrate(10);
-              } else {
-                // Delay single-click briefly so a fast double-tap-and-hold promotes cleanly to drag
-                cancelPendingTap();
-                pendingTapTimer = setTimeout(() => {
-                  pendingTapTimer = null;
+              } else if (tapToClick) {
+                if (doubleTapDrag) {
+                  // Delay single-click briefly so a fast double-tap-and-hold promotes cleanly to drag
+                  cancelPendingTap();
+                  pendingTapTimer = setTimeout(() => {
+                    pendingTapTimer = null;
+                    send({ type: "click", button: "left" });
+                  }, TAP_DRAG_WINDOW_MS);
+                } else {
                   send({ type: "click", button: "left" });
-                }, TAP_DRAG_WINDOW_MS);
+                }
                 vibrate(10);
               }
-            } else if (maxTouchCount === 2) {
+            } else if (maxTouchCount === 2 && tapToClick) {
               cancelPendingTap();
               send({ type: "click", button: "right" });
               vibrate(14);
@@ -1304,7 +1771,10 @@
         const dx = Math.round((e.clientX - lastMouse.x) * sensLevels[sensIdx]);
         const dy = Math.round((e.clientY - lastMouse.y) * sensLevels[sensIdx]);
         lastMouse = { x: e.clientX, y: e.clientY };
-        if (dx !== 0 || dy !== 0) send({ type: "move", dx, dy });
+        if (dx !== 0 || dy !== 0) {
+          if (hideKbOnMove) dismissKeyboard();
+          send({ type: "move", dx, dy });
+        }
       });
       window.addEventListener("mouseup", () => {
         mouseDownOnPad = false;
@@ -1324,12 +1794,15 @@
         e.preventDefault();
         if (railLastY === null) return;
         const y = e.touches[0].clientY;
-        railAcc += (y - railLastY) / 18;
+        const scrollMult = scrollSpeedMap[scrollSpeedKey] || 1.0;
+        railAcc += ((y - railLastY) * scrollMult) / 18;
         railLastY = y;
         const dy = Math.trunc(railAcc);
         railAcc -= dy;
         if (dy !== 0) {
-          send({ type: "scroll", dx: 0, dy });
+          if (hideKbOnMove) dismissKeyboard();
+          const dir = reverseScroll ? -1 : 1;
+          send({ type: "scroll", dx: 0, dy: dy * dir });
         }
       }, { passive: false });
 
