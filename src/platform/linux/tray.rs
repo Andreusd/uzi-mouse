@@ -7,10 +7,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use tracing::{debug, info, warn};
-use zbus::blocking::connection::Builder;
-use zbus::blocking::{Connection, Proxy};
+use crate::runtime::block_on;
+use zbus::connection::Builder;
+use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
-use zbus::{interface, SignalContext};
+use zbus::{interface, Connection, Proxy};
 
 const SNI_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
@@ -166,13 +167,13 @@ impl StatusNotifierItem {
     fn scroll(&self, _delta: i32, _orientation: &str) {}
 
     #[zbus(signal)]
-    async fn new_icon(ctx: &SignalContext<'_>) -> zbus::Result<()>;
+    async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn new_title(ctx: &SignalContext<'_>) -> zbus::Result<()>;
+    async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn new_status(ctx: &SignalContext<'_>, status: &str) -> zbus::Result<()>;
+    async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 }
 
 type MenuItemTuple = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
@@ -585,7 +586,7 @@ impl DBusMenu {
 
     #[zbus(signal)]
     async fn layout_updated(
-        ctx: &SignalContext<'_>,
+        emitter: &SignalEmitter<'_>,
         revision: u32,
         parent: i32,
     ) -> zbus::Result<()>;
@@ -746,18 +747,28 @@ fn run_tray_thread(
         shared: Arc::clone(&shared),
     };
 
-    let conn: Connection = Builder::session()?
-        .name(bus_name.as_str())?
-        .serve_at(SNI_PATH, sni)?
-        .serve_at(MENU_PATH, menu)?
-        .build()?;
+    // Async zbus 5 connection on the shared Tokio runtime; this dedicated thread only blocks on
+    // the std `update_rx` channel and drives short signal emissions with `block_on`.
+    let (conn, sni_iface, menu_iface) = block_on(async {
+        let conn: Connection = Builder::session()?
+            .name(bus_name.as_str())?
+            .serve_at(SNI_PATH, sni)?
+            .serve_at(MENU_PATH, menu)?
+            .build()
+            .await?;
 
-    register_with_watcher(&conn, &bus_name);
+        register_with_watcher(&conn, &bus_name).await;
 
-    let sni_iface = conn
-        .object_server()
-        .interface::<_, StatusNotifierItem>(SNI_PATH)?;
-    let menu_iface = conn.object_server().interface::<_, DBusMenu>(MENU_PATH)?;
+        let sni_iface = conn
+            .object_server()
+            .interface::<_, StatusNotifierItem>(SNI_PATH)
+            .await?;
+        let menu_iface = conn
+            .object_server()
+            .interface::<_, DBusMenu>(MENU_PATH)
+            .await?;
+        anyhow::Ok((conn, sni_iface, menu_iface))
+    })?;
 
     while let Ok(msg) = update_rx.recv() {
         match msg {
@@ -774,15 +785,15 @@ fn run_tray_thread(
                     guard.revision = guard.revision.wrapping_add(1).max(1);
                     guard.revision
                 };
-                let menu_ctx = menu_iface.signal_context();
-                let _ = zbus::block_on(async {
+                let menu_ctx = menu_iface.signal_emitter();
+                block_on(async {
                     let _ = DBusMenu::layout_updated(menu_ctx, rev, 0).await;
                 });
             }
             TrayUpdate::RefreshLayout => {
                 let rev = shared.lock().map(|g| g.revision).unwrap_or(1);
-                let menu_ctx = menu_iface.signal_context();
-                let _ = zbus::block_on(async {
+                let menu_ctx = menu_iface.signal_emitter();
+                block_on(async {
                     let _ = DBusMenu::layout_updated(menu_ctx, rev, 0).await;
                 });
             }
@@ -800,9 +811,9 @@ fn run_tray_thread(
                     guard.revision
                 };
 
-                let sni_ctx = sni_iface.signal_context();
-                let menu_ctx = menu_iface.signal_context();
-                let _ = zbus::block_on(async {
+                let sni_ctx = sni_iface.signal_emitter();
+                let menu_ctx = menu_iface.signal_emitter();
+                block_on(async {
                     let _ = StatusNotifierItem::new_icon(sni_ctx).await;
                     let _ = StatusNotifierItem::new_title(sni_ctx).await;
                     let _ = DBusMenu::layout_updated(menu_ctx, rev, 0).await;
@@ -812,18 +823,23 @@ fn run_tray_thread(
         }
     }
 
+    drop(conn);
     Ok(())
 }
 
-fn register_with_watcher(conn: &Connection, bus_name: &str) {
+async fn register_with_watcher(conn: &Connection, bus_name: &str) {
     match Proxy::new(
         conn,
         "org.kde.StatusNotifierWatcher",
         "/StatusNotifierWatcher",
         "org.kde.StatusNotifierWatcher",
-    ) {
+    )
+    .await
+    {
         Ok(proxy) => {
-            let res: zbus::Result<()> = proxy.call("RegisterStatusNotifierItem", &(bus_name,));
+            let res: zbus::Result<()> = proxy
+                .call("RegisterStatusNotifierItem", &(bus_name,))
+                .await;
             match res {
                 Ok(()) => info!("Registered system tray icon ({bus_name})"),
                 Err(e) => warn!("StatusNotifierWatcher registration failed: {e}"),

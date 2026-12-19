@@ -7,7 +7,9 @@ use crate::platform::OverlayBackend;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::process::Command;
-use zbus::blocking::{Connection, Proxy};
+use crate::runtime::block_on;
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, Proxy};
 
 pub const BUS_NAME: &str = "org.uzimouse.Overlay";
 pub const OBJECT_PATH: &str = "/org/uzimouse/Overlay";
@@ -20,37 +22,64 @@ struct GridPayload<'a> {
 }
 
 /// GNOME Wayland overlay backend talking to the `uzimouse@andreusd` GNOME Shell extension over session D-Bus.
+///
+/// Uses the async zbus 5 API on the shared Tokio runtime; each call is driven to completion with
+/// [`block_on`] from the (synchronous) engine thread, mirroring the old `zbus::blocking` semantics.
 pub struct GnomeDbusOverlayBackend {
     conn: Connection,
+    proxy: Proxy<'static>,
+}
+
+async fn build_proxy(
+    conn: &Connection,
+    destination: &'static str,
+    path: &'static str,
+    interface: &'static str,
+) -> zbus::Result<Proxy<'static>> {
+    zbus::proxy::Builder::<Proxy<'static>>::new(conn)
+        .destination(destination)?
+        .path(path)?
+        .interface(interface)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
 }
 
 impl GnomeDbusOverlayBackend {
     pub fn connect() -> Result<Self> {
-        let conn = Connection::session()
-            .context("Failed to connect to session D-Bus (is GNOME desktop running?)")?;
-        Ok(Self { conn })
+        block_on(async {
+            let conn = Connection::session()
+                .await
+                .context("Failed to connect to session D-Bus (is GNOME desktop running?)")?;
+            let proxy = build_proxy(&conn, BUS_NAME, OBJECT_PATH, INTERFACE_NAME)
+                .await
+                .context("Failed to create D-Bus proxy for org.uzimouse.Overlay")?;
+            Ok(Self { conn, proxy })
+        })
     }
 
-    fn proxy(&self) -> Result<Proxy<'_>> {
-        Proxy::new(&self.conn, BUS_NAME, OBJECT_PATH, INTERFACE_NAME)
-            .context("Failed to create D-Bus proxy for org.uzimouse.Overlay")
+    fn call<B, R>(&self, method: &'static str, body: &B) -> zbus::Result<R>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        block_on(self.proxy.call(method, body))
     }
 
     pub fn ping(&self) -> Result<u32> {
-        let proxy = self.proxy()?;
-        let version: u32 = proxy.call("Ping", &())?;
+        let version: u32 = self.call("Ping", &())?;
         Ok(version)
     }
 
     /// Fallback monitor layout query via Mutter DisplayConfig when the GNOME extension isn't loaded yet.
     fn query_mutter_fallback(&self) -> Result<DesktopLayout> {
         // Call org.gnome.Mutter.DisplayConfig.GetCurrentState
-        let proxy = Proxy::new(
+        let proxy = block_on(build_proxy(
             &self.conn,
             "org.gnome.Mutter.DisplayConfig",
             "/org/gnome/Mutter/DisplayConfig",
             "org.gnome.Mutter.DisplayConfig",
-        )?;
+        ))?;
 
         type MonitorInfo = (
             (String, String, String, String),
@@ -80,7 +109,7 @@ impl GnomeDbusOverlayBackend {
             Vec<MonitorInfo>,
             Vec<LogicalMonitor>,
             std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
-        ) = proxy.call("GetCurrentState", &())?;
+        ) = block_on(proxy.call("GetCurrentState", &()))?;
 
         // Build map of connector -> current physical (w, h)
         let mut phys_dims: std::collections::HashMap<String, (f64, f64)> =
@@ -121,9 +150,8 @@ impl GnomeDbusOverlayBackend {
 
 impl OverlayBackend for GnomeDbusOverlayBackend {
     fn query_layout(&mut self) -> Result<DesktopLayout> {
-        let proxy = self.proxy()?;
         let res: zbus::Result<Vec<(u32, i32, i32, i32, i32, f64, bool)>> =
-            proxy.call("Monitors", &());
+            self.call("Monitors", &());
         match res {
             Ok(raw) if !raw.is_empty() => {
                 let monitors = raw
@@ -142,8 +170,7 @@ impl OverlayBackend for GnomeDbusOverlayBackend {
     }
 
     fn query_pointer(&mut self) -> Result<Point> {
-        let proxy = self.proxy()?;
-        let (x, y, _mon): (i32, i32, i32) = proxy.call("Pointer", &())?;
+        let (x, y, _mon): (i32, i32, i32) = self.call("Pointer", &())?;
         Ok(Point {
             x: x as f64,
             y: y as f64,
@@ -156,21 +183,18 @@ impl OverlayBackend for GnomeDbusOverlayBackend {
 
     fn show_grid(&mut self, state: &GridOverlayState, style: &StyleConfig) -> Result<()> {
         let payload = serde_json::to_string(&GridPayload { state, style })?;
-        let proxy = self.proxy()?;
-        let (): () = proxy.call("ShowGrid", &(payload,))?;
+        let (): () = self.call("ShowGrid", &(payload,))?;
         Ok(())
     }
 
     fn show_free(&mut self, state: &FreeOverlayState) -> Result<()> {
         let payload = serde_json::to_string(state)?;
-        let proxy = self.proxy()?;
-        let (): () = proxy.call("ShowFree", &(payload,))?;
+        let (): () = self.call("ShowFree", &(payload,))?;
         Ok(())
     }
 
     fn hide(&mut self) -> Result<()> {
-        let proxy = self.proxy()?;
-        let (): () = proxy.call("Hide", &())?;
+        let (): () = self.call("Hide", &())?;
         Ok(())
     }
 }

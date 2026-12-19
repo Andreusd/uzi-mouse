@@ -54,4 +54,5 @@ pub trait OverlayBackend {
 pub mod linux;
 
 #[cfg(target_os = "windows")]
+#[allow(unsafe_op_in_unsafe_fn)]
 pub mod windows;

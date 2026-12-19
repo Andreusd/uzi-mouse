@@ -4,6 +4,7 @@ mod config;
 mod core;
 mod platform;
 mod remote;
+mod runtime;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -386,9 +387,21 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     let running = Arc::new(AtomicBool::new(true));
     let r = Arc::clone(&running);
-    ctrlc::set_handler(move || {
+    crate::runtime::runtime().spawn(async move {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
         r.store(false, Ordering::SeqCst);
-    })?;
+    });
 
     info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
 
@@ -830,9 +843,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     let running = Arc::new(AtomicBool::new(true));
     let r = Arc::clone(&running);
-    ctrlc::set_handler(move || {
+    crate::runtime::runtime().spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
         r.store(false, Ordering::SeqCst);
-    })?;
+    });
 
     info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
 
