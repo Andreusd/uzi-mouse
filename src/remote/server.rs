@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -141,6 +141,7 @@ impl RemoteServerHandle {
             .spawn(move || {
                 run_accept_loop(
                     listener,
+                    port,
                     tls_cfg,
                     require_pin,
                     auth,
@@ -196,6 +197,7 @@ pub fn detect_lan_ip() -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn run_accept_loop(
     listener: TcpListener,
+    port: u16,
     tls_cfg: Option<Arc<ServerConfig>>,
     require_pin: bool,
     auth: Arc<RemoteAuth>,
@@ -218,10 +220,22 @@ fn run_accept_loop(
                     .spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_nodelay(true);
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
                         if let Some(cfg) = tls {
+                            // Peek first byte: TLS ClientHello always starts with 0x16.
+                            // Redirect plain http:// requests cleanly to https:// on the same port.
+                            let mut first = [0u8; 1];
+                            match stream.peek(&mut first) {
+                                Ok(1) if first[0] != 0x16 => {
+                                    redirect_http_to_https(stream, port);
+                                    return;
+                                }
+                                Ok(0) | Err(_) => return,
+                                _ => {}
+                            }
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                             let Ok(conn) = ServerConnection::new(cfg) else {
                                 return;
                             };
@@ -238,6 +252,7 @@ fn run_accept_loop(
                                 tx,
                             );
                         } else {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                             handle_stream(
                                 stream,
                                 false,
@@ -261,6 +276,44 @@ fn run_accept_loop(
             }
         }
     }
+}
+
+fn redirect_http_to_https(mut stream: TcpStream, port: u16) {
+    let mut buf = [0u8; 2048];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let mut lines = req.lines();
+    let target = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or("/");
+    let host = lines
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("host") {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            let ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+            format!("{ip}:{port}")
+        });
+    let location = format!("https://{host}{target}");
+    let body = format!("Redirecting to {location}\n");
+    let resp = format!(
+        "HTTP/1.1 302 Found\r\n\
+         Location: {location}\r\n\
+         Content-Type: text/plain\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
 }
 
 #[allow(clippy::too_many_arguments)]
