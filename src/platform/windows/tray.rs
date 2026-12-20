@@ -647,15 +647,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
         insert_menu_item(hmenu, pos, ID_TOGGLE_PAUSE, pause_label, MFS_ENABLED, pause_bmp);
         pos += 1;
 
-        // 5. LAN Remote toggle with colored sky-blue/slate icon
+        // 5. Web Interface live toggle with colored sky-blue/slate icon
         let remote_label = if st.remote_enabled {
-            if st.remote_url.is_empty() {
-                "LAN Remote: ON".to_string()
-            } else {
-                format!("LAN Remote ({})", st.remote_url)
-            }
+            "Web Interface: ON"
         } else {
-            "LAN Remote: OFF".to_string()
+            "Web Interface: OFF"
         };
         let remote_bmp = st.menu_icons.get(if st.remote_enabled {
             MenuIconKey::RemoteOn
@@ -666,7 +662,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             hmenu,
             pos,
             ID_TOGGLE_REMOTE,
-            &remote_label,
+            remote_label,
             MFS_ENABLED,
             remote_bmp,
         );

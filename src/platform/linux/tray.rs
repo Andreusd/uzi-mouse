@@ -221,10 +221,10 @@ impl DBusMenu {
             menu_item(ID_SEP_1, "", false, true),
             menu_item(ID_TOGGLE_PAUSE, pause_label, true, false),
             menu_item(ID_SEP_WEB, "", false, true),
-            check_menu_item(ID_TOGGLE_REMOTE, "🌐 LAN Remote", remote_on, true),
+            check_menu_item(ID_TOGGLE_REMOTE, "🌐 Web Interface", remote_on, true),
         ];
 
-        if !remote_pin.is_empty() {
+        if remote_on && !remote_pin.is_empty() {
             children.push(menu_item(
                 ID_PIN_DISPLAY,
                 &format!("🔑 Pairing PIN: {remote_pin} (Copy)"),
@@ -319,7 +319,7 @@ impl DBusMenu {
                 let _ = remote_url;
                 props.insert(
                     "label".to_string(),
-                    OwnedValue::from(zbus::zvariant::Str::from("🌐 LAN Remote")),
+                    OwnedValue::from(zbus::zvariant::Str::from("🌐 Web Interface")),
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(true));
                 props.insert(
