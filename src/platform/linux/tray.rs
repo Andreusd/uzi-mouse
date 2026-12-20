@@ -1,8 +1,9 @@
 use crate::config::Config;
 use anyhow::Result;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -23,6 +24,7 @@ const ID_STATUS: i32 = 11;
 const ID_HINT: i32 = 12;
 const ID_SEP_1: i32 = 20;
 const ID_TOGGLE_PAUSE: i32 = 30;
+const ID_SEP_WEB: i32 = 35;
 const ID_TOGGLE_REMOTE: i32 = 31;
 const ID_PIN_DISPLAY: i32 = 32;
 const ID_RESET_PIN: i32 = 33;
@@ -205,11 +207,7 @@ impl DBusMenu {
             "⏸️ Pause UziMouse"
         };
 
-        let remote_label = if remote_url.is_empty() {
-            "🌐 LAN Remote".to_string()
-        } else {
-            format!("🌐 LAN Remote ({remote_url})")
-        };
+        let _ = &remote_url;
 
         let mut children = vec![
             menu_item(
@@ -222,19 +220,20 @@ impl DBusMenu {
             menu_item(ID_HINT, "    ⌨️ Shift: Grid · Ctrl: Free", false, false),
             menu_item(ID_SEP_1, "", false, true),
             menu_item(ID_TOGGLE_PAUSE, pause_label, true, false),
-            check_menu_item(ID_TOGGLE_REMOTE, &remote_label, remote_on, true),
+            menu_item(ID_SEP_WEB, "", false, true),
+            check_menu_item(ID_TOGGLE_REMOTE, "🌐 LAN Remote", remote_on, true),
         ];
 
         if !remote_pin.is_empty() {
             children.push(menu_item(
                 ID_PIN_DISPLAY,
-                &format!("🔑 Pairing PIN: {remote_pin}"),
-                false,
+                &format!("🔑 Pairing PIN: {remote_pin} (Copy)"),
+                true,
                 false,
             ));
             children.push(menu_item(
                 ID_RESET_PIN,
-                "🔄 Reset Pairing PIN (Revoke Devices)",
+                "♻️ Reset Pairing PIN",
                 true,
                 false,
             ));
@@ -245,7 +244,7 @@ impl DBusMenu {
             menu_item(ID_VIEW_LOGS, "📋 View Live Logs (Terminal)", true, false),
             menu_item(
                 ID_EDIT_CONFIG,
-                "⚙️ Edit Configuration (config.toml)",
+                "⚙️ Edit Configuration",
                 true,
                 false,
             ),
@@ -298,7 +297,7 @@ impl DBusMenu {
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(false));
             }
-            ID_SEP_1 | ID_SEP_2 => {
+            ID_SEP_1 | ID_SEP_WEB | ID_SEP_2 => {
                 props.insert(
                     "type".to_string(),
                     OwnedValue::from(zbus::zvariant::Str::from("separator")),
@@ -317,14 +316,10 @@ impl DBusMenu {
                 props.insert("enabled".to_string(), OwnedValue::from(true));
             }
             ID_TOGGLE_REMOTE => {
-                let lbl = if remote_url.is_empty() {
-                    "🌐 LAN Remote".to_string()
-                } else {
-                    format!("🌐 LAN Remote ({remote_url})")
-                };
+                let _ = remote_url;
                 props.insert(
                     "label".to_string(),
-                    OwnedValue::from(zbus::zvariant::Str::from(lbl)),
+                    OwnedValue::from(zbus::zvariant::Str::from("🌐 LAN Remote")),
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(true));
                 props.insert(
@@ -340,17 +335,15 @@ impl DBusMenu {
                 props.insert(
                     "label".to_string(),
                     OwnedValue::from(zbus::zvariant::Str::from(format!(
-                        "🔑 Pairing PIN: {remote_pin}"
+                        "🔑 Pairing PIN: {remote_pin} (Copy)"
                     ))),
                 );
-                props.insert("enabled".to_string(), OwnedValue::from(false));
+                props.insert("enabled".to_string(), OwnedValue::from(true));
             }
             ID_RESET_PIN => {
                 props.insert(
                     "label".to_string(),
-                    OwnedValue::from(zbus::zvariant::Str::from(
-                        "🔄 Reset Pairing PIN (Revoke Devices)",
-                    )),
+                    OwnedValue::from(zbus::zvariant::Str::from("♻️ Reset Pairing PIN")),
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(true));
             }
@@ -364,9 +357,7 @@ impl DBusMenu {
             ID_EDIT_CONFIG => {
                 props.insert(
                     "label".to_string(),
-                    OwnedValue::from(zbus::zvariant::Str::from(
-                        "⚙️ Edit Configuration (config.toml)",
-                    )),
+                    OwnedValue::from(zbus::zvariant::Str::from("⚙️ Edit Configuration")),
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(true));
             }
@@ -538,6 +529,17 @@ impl DBusMenu {
                     let _ = s.cmd_tx.send(TrayCommand::ToggleRemote);
                 }
             }
+            ID_PIN_DISPLAY => {
+                if let Ok(s) = self.shared.lock() {
+                    if !s.remote_pin.is_empty() && copy_to_clipboard(&s.remote_pin) {
+                        info!("Copied UziMouse Pairing PIN to clipboard");
+                        notify_desktop(
+                            "UziMouse Pairing PIN",
+                            &format!("PIN {} copied to clipboard", s.remote_pin),
+                        );
+                    }
+                }
+            }
             ID_RESET_PIN => {
                 if let Ok(s) = self.shared.lock() {
                     let _ = s.cmd_tx.send(TrayCommand::ResetPin);
@@ -598,6 +600,42 @@ fn is_linux_autostart_enabled() -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+fn copy_to_clipboard(text: &str) -> bool {
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+    for (bin, args) in candidates {
+        if let Ok(mut child) = Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                if stdin.write_all(text.as_bytes()).is_ok() {
+                    drop(stdin);
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn notify_desktop(title: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", "UziMouse", "-i", "uzimouse-ready", title, body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn set_linux_autostart(enable: bool) -> bool {
