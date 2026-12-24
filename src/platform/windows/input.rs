@@ -1,16 +1,23 @@
 use crate::core::keys::{KeyCode, KeyEvent, KeyState, KeyboardLayout};
 use anyhow::{bail, Result};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::mem::size_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{
+    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MapVirtualKeyExW, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, VK_BACK,
@@ -20,20 +27,76 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PostThreadMessageW,
+    RegisterClassExW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    DEVICE_NOTIFY_WINDOW_HANDLE, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+    LLKHF_LOWER_IL_INJECTED, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+    WH_KEYBOARD_LL, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 
 /// ABNT2 `/` key VK code (`VK_ABNT_C1`).
 const VK_ABNT_C1: u32 = 0xC1;
 
+/// Periodic timer for self-healing `WH_KEYBOARD_LL` if Windows silently evicted it.
+const TIMER_HOOK_WATCHDOG: usize = 1;
+const WATCHDOG_INTERVAL_MS: u32 = 15_000;
+const IDLE_REHOOK_AFTER: Duration = Duration::from_secs(30);
+/// If a key's `WM_KEYUP` was lost (e.g. UAC/Admin focus switch), treat a new `WM_KEYDOWN`
+/// after this gap as a fresh `Press` rather than `Repeat`.
+const STALE_PRESS_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy)]
+pub enum WinInputEvent {
+    Key(KeyEvent),
+    /// Emitted after OS sleep/Modern Standby resume, session lock/unlock, or hook refresh so
+    /// `AppEngine` clears any stale held keys in `TapDetector`.
+    ResetState,
+}
+
 struct HookThreadState {
-    tx: Sender<KeyEvent>,
+    tx: Sender<WinInputEvent>,
     grabbed: Arc<AtomicBool>,
-    pressed_keys: HashSet<KeyCode>,
+    hook: HHOOK,
+    pressed_keys: HashMap<KeyCode, Instant>,
     swallowed_keys: HashSet<KeyCode>,
+    last_event_at: Instant,
+    last_rehook_at: Instant,
+}
+
+impl HookThreadState {
+    fn clear_key_state(&mut self) {
+        self.pressed_keys.clear();
+        self.swallowed_keys.clear();
+        let _ = self.tx.send(WinInputEvent::ResetState);
+    }
+
+    /// Re-installs `WH_KEYBOARD_LL` seamlessly (new hook installed before old hook is unhooked)
+    /// so Windows Modern Standby, session lock/unlock, or silent LowLevelHooksTimeout eviction
+    /// can never leave UziMouse deaf to keyboard input.
+    fn reinstall_hook(&mut self, reason: &str) {
+        let new_hook = unsafe {
+            let hmod = GetModuleHandleW(ptr::null());
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0)
+        };
+        if new_hook.is_null() {
+            let err = std::io::Error::last_os_error();
+            warn!("Failed to reinstall WH_KEYBOARD_LL ({reason}): {err}");
+            return;
+        }
+        let old_hook = self.hook;
+        self.hook = new_hook;
+        self.last_rehook_at = Instant::now();
+        if !old_hook.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(old_hook);
+            }
+        }
+        self.clear_key_state();
+        debug!("Reinstalled WH_KEYBOARD_LL cleanly ({reason})");
+    }
 }
 
 thread_local! {
@@ -41,7 +104,7 @@ thread_local! {
 }
 
 pub struct WinInputHandle {
-    pub events: Receiver<KeyEvent>,
+    pub events: Receiver<WinInputEvent>,
     grabbed: Arc<AtomicBool>,
     hook_thread_id: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
@@ -111,8 +174,12 @@ impl Drop for WinInputHandle {
     }
 }
 
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 fn run_hook_thread(
-    tx: Sender<KeyEvent>,
+    tx: Sender<WinInputEvent>,
     grabbed: Arc<AtomicBool>,
     tid_out: Arc<AtomicU32>,
     ready_tx: mpsc::SyncSender<Result<u32>>,
@@ -120,29 +187,79 @@ fn run_hook_thread(
     let tid = unsafe { GetCurrentThreadId() };
     tid_out.store(tid, Ordering::SeqCst);
 
-    HOOK_STATE.with(|slot| {
-        *slot.borrow_mut() = Some(HookThreadState {
-            tx,
-            grabbed,
-            pressed_keys: HashSet::new(),
-            swallowed_keys: HashSet::new(),
-        });
-    });
-
-    let hook: HHOOK = unsafe {
-        let hmod = GetModuleHandleW(ptr::null());
-        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0)
-    };
+    let hmod = unsafe { GetModuleHandleW(ptr::null()) };
+    let hook: HHOOK = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0) };
 
     if hook.is_null() {
         let err = std::io::Error::last_os_error();
-        HOOK_STATE.with(|slot| {
-            *slot.borrow_mut() = None;
-        });
         let _ = ready_tx.send(Err(anyhow::anyhow!(
             "SetWindowsHookExW(WH_KEYBOARD_LL) failed: {err}"
         )));
         return;
+    }
+
+    let now = Instant::now();
+    HOOK_STATE.with(|slot| {
+        *slot.borrow_mut() = Some(HookThreadState {
+            tx,
+            grabbed,
+            hook,
+            pressed_keys: HashMap::new(),
+            swallowed_keys: HashSet::new(),
+            last_event_at: now,
+            last_rehook_at: now,
+        });
+    });
+
+    // Hidden top-level window on the hook thread to receive:
+    // 1. WM_WTSSESSION_CHANGE (Lock/Unlock — Win+L drops WM_KEYUP!)
+    // 2. WM_POWERBROADCAST (Sleep / Modern Standby S0ix resume)
+    // 3. WM_TIMER (periodic idle hook watchdog if Windows silently evicted WH_KEYBOARD_LL)
+    let class_name = to_wide("UziMouseHookWatchdogClass");
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: 0,
+        lpfnWndProc: Some(hook_watchdog_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hmod,
+        hIcon: ptr::null_mut(),
+        hCursor: ptr::null_mut(),
+        hbrBackground: ptr::null_mut(),
+        lpszMenuName: ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: ptr::null_mut(),
+    };
+    unsafe {
+        RegisterClassExW(&wc);
+    }
+
+    let hwnd: HWND = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            to_wide("UziMouse Hook Watchdog").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hmod,
+            ptr::null(),
+        )
+    };
+
+    let mut wts_registered = false;
+    let mut power_notify_handle: isize = 0;
+    if !hwnd.is_null() {
+        unsafe {
+            wts_registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
+            power_notify_handle =
+                RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE);
+            SetTimer(hwnd, TIMER_HOOK_WATCHDOG, WATCHDOG_INTERVAL_MS, None);
+        }
     }
 
     let _ = ready_tx.send(Ok(tid));
@@ -153,13 +270,94 @@ fn run_hook_thread(
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        UnhookWindowsHookEx(hook);
+
+        if !hwnd.is_null() {
+            KillTimer(hwnd, TIMER_HOOK_WATCHDOG);
+            if power_notify_handle != 0 {
+                UnregisterSuspendResumeNotification(power_notify_handle);
+            }
+            if wts_registered {
+                WTSUnRegisterSessionNotification(hwnd);
+            }
+            DestroyWindow(hwnd);
+        }
     }
 
     HOOK_STATE.with(|slot| {
-        *slot.borrow_mut() = None;
+        if let Some(st) = slot.borrow_mut().take() {
+            if !st.hook.is_null() {
+                unsafe {
+                    UnhookWindowsHookEx(st.hook);
+                }
+            }
+        }
     });
     debug!("Win32 low-level keyboard hook removed cleanly");
+}
+
+unsafe extern "system" fn hook_watchdog_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_WTSSESSION_CHANGE => {
+            let event = wparam as u32;
+            if event == WTS_SESSION_LOCK || event == WTS_SESSION_UNLOCK {
+                let label = if event == WTS_SESSION_LOCK {
+                    "session lock"
+                } else {
+                    "session unlock"
+                };
+                info!("Windows {label} detected — refreshing keyboard hook & clearing key state");
+                HOOK_STATE.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.reinstall_hook(label);
+                    }
+                });
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            let event = wparam as u32;
+            if event == PBT_APMRESUMEAUTOMATIC
+                || event == PBT_APMRESUMESUSPEND
+                || event == PBT_APMSUSPEND
+            {
+                let label = if event == PBT_APMSUSPEND {
+                    "power suspend"
+                } else {
+                    "power/Modern Standby resume"
+                };
+                info!("Windows {label} detected — refreshing keyboard hook & clearing key state");
+                HOOK_STATE.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.reinstall_hook(label);
+                    }
+                });
+            }
+            1
+        }
+        WM_TIMER if wparam == TIMER_HOOK_WATCHDOG => {
+            HOOK_STATE.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    let is_grabbed = st.grabbed.load(Ordering::SeqCst);
+                    // Only refresh while idle and after 30s without keyboard events so active typing
+                    // is never touched, while any silently evicted hook self-heals automatically.
+                    if !is_grabbed
+                        && st.last_event_at.elapsed() >= IDLE_REHOOK_AFTER
+                        && st.last_rehook_at.elapsed() >= IDLE_REHOOK_AFTER
+                    {
+                        st.reinstall_hook("idle watchdog");
+                    }
+                }
+            });
+            0
+        }
+        WM_DESTROY => 0,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 unsafe extern "system" fn keyboard_hook_proc(
@@ -192,6 +390,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
 
     let key_code = map_win32_key(kb.scanCode, kb.vkCode, extended);
+    let now = Instant::now();
 
     let swallow = HOOK_STATE.with(|slot| {
         let mut borrow = slot.borrow_mut();
@@ -199,11 +398,15 @@ unsafe extern "system" fn keyboard_hook_proc(
             return false;
         };
 
+        state.last_event_at = now;
+
         let key_state = if is_down {
-            if state.pressed_keys.insert(key_code) {
-                KeyState::Press
-            } else {
-                KeyState::Repeat
+            let prev = state.pressed_keys.insert(key_code, now);
+            match prev {
+                Some(prev_at) if now.saturating_duration_since(prev_at) < STALE_PRESS_TIMEOUT => {
+                    KeyState::Repeat
+                }
+                _ => KeyState::Press,
             }
         } else {
             state.pressed_keys.remove(&key_code);
@@ -228,9 +431,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         let ev = KeyEvent {
             code: key_code,
             state: key_state,
-            timestamp: Instant::now(),
+            timestamp: now,
         };
-        if state.tx.send(ev).is_err() {
+        if state.tx.send(WinInputEvent::Key(ev)).is_err() {
             warn!("UziMouse main loop disconnected from keyboard hook");
         }
 

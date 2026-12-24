@@ -69,6 +69,12 @@ impl AppEngine {
         self.paused
     }
 
+    /// Resets transient tap-detection state (used after OS sleep/resume or session lock/unlock).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn reset_tap_state(&mut self) {
+        self.tap.reset();
+    }
+
     pub fn set_paused(
         &mut self,
         paused: bool,

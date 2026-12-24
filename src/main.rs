@@ -694,7 +694,7 @@ fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
 #[cfg(target_os = "windows")]
 fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     use platform::windows::ensure_dpi_awareness;
-    use platform::windows::input::WinInputHandle;
+    use platform::windows::input::{WinInputEvent, WinInputHandle};
     use platform::windows::keyboard::WindowsKeyboardBackend;
     use platform::windows::mouse::WindowsMouseBackend;
     use platform::windows::overlay::WindowsOverlayBackend;
@@ -940,16 +940,21 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         };
 
         match input.events.recv_timeout(timeout) {
-            Ok(ev) => match engine.handle_key_event(ev, &mut mouse, &mut overlay) {
-                GrabTransition::Grab => {
-                    input.set_grab(true);
-                    last_tick = Instant::now();
+            Ok(WinInputEvent::Key(ev)) => {
+                match engine.handle_key_event(ev, &mut mouse, &mut overlay) {
+                    GrabTransition::Grab => {
+                        input.set_grab(true);
+                        last_tick = Instant::now();
+                    }
+                    GrabTransition::Ungrab => {
+                        input.set_grab(false);
+                    }
+                    GrabTransition::None => {}
                 }
-                GrabTransition::Ungrab => {
-                    input.set_grab(false);
-                }
-                GrabTransition::None => {}
-            },
+            }
+            Ok(WinInputEvent::ResetState) => {
+                engine.reset_tap_state();
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 warn!("Keyboard hook thread disconnected, exiting.");
