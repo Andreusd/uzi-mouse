@@ -426,8 +426,13 @@ mod tests {
 
     #[test]
     fn connects_to_windows_virtual_desktop_manager_and_reads_count() {
+        if std::env::var_os("CI").is_some() {
+            // Headless Windows CI runners do not run an interactive Explorer ImmersiveShell session.
+            return;
+        }
         let _com = ComGuard::init_sta().expect("init COM STA");
-        let shell = ShellVirtualDesktops::connect().expect("connect to IVirtualDesktopManagerInternal");
+        let shell =
+            ShellVirtualDesktops::connect().expect("connect to IVirtualDesktopManagerInternal");
         let count = shell.desktop_count().expect("read virtual desktop count");
         assert!(count >= 1, "expected at least 1 virtual desktop, got {count}");
     }
