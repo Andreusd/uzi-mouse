@@ -79,8 +79,12 @@ fn load_tls_config_from_files(cert_path: &Path, key_path: &Path) -> Result<Arc<S
     let certs = load_certs(cert_path)?;
     let key = load_private_key(key_path)?;
 
-    let cfg =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // Keep `ring` as the TLS crypto provider so builds stay self-contained without requiring
+    // `cmake`/`nasm` on Windows GNU toolchains (and share `ring` with `rcgen`).
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+
+    let cfg = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .context("Failed to select TLS protocol versions")?
             .with_no_client_auth()

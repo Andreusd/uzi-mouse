@@ -980,11 +980,25 @@ fn open_live_logs() {
          Get-Content -LiteralPath '{escaped}' -Tail 50 -Wait"
     );
 
-    if let Err(err) = std::process::Command::new("powershell.exe")
-        .args(["-NoLogo", "-NoExit", "-Command", &ps_cmd])
-        .spawn()
-    {
-        warn!("Failed to open live logs terminal: {err}");
+    let params = format!("-NoLogo -NoExit -Command \"{ps_cmd}\"");
+    let verb_w = to_wide("open");
+    let exe_w = to_wide("powershell.exe");
+    let params_w = to_wide(&params);
+    let res = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb_w.as_ptr(),
+            exe_w.as_ptr(),
+            params_w.as_ptr(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as usize) <= 32 {
+        warn!(
+            "Failed to open live logs terminal via ShellExecuteW (code={})",
+            res as usize
+        );
     }
 }
 
