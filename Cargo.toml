@@ -1,6 +1,6 @@
 [package]
 name = "uzimouse"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Fast, zero-network, keyboard-driven mouse control (Grid + Free mode) written in Rust"
 license = "MIT"
