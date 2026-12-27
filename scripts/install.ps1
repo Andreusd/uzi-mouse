@@ -67,7 +67,7 @@ if ($Autostart) {
 }
 
 if ($AddFirewallRule) {
-    Write-Host "==> Adding Windows Firewall inbound rule for LAN Remote (TCP 8787, Private)..." -ForegroundColor Cyan
+    Write-Host "==> Adding Windows Firewall inbound rule for LAN Remote (TCP 8003, Private)..." -ForegroundColor Cyan
     try {
         $ruleName = "UziMouse LAN Remote"
         $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
@@ -76,7 +76,7 @@ if ($AddFirewallRule) {
                 -DisplayName $ruleName `
                 -Direction Inbound `
                 -Protocol TCP `
-                -LocalPort 8787 `
+                -LocalPort 8003 `
                 -Profile Private `
                 -Action Allow | Out-Null
             Write-Host "    Firewall rule created." -ForegroundColor Green

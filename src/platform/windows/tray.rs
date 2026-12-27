@@ -53,13 +53,16 @@ const ID_HEADER: u32 = 1001;
 const ID_STATUS: u32 = 1002;
 const ID_HINT: u32 = 1003;
 const ID_TOGGLE_PAUSE: u32 = 1010;
+const ID_TOGGLE_FOLLOW: u32 = 1014;
 const ID_TOGGLE_REMOTE: u32 = 1011;
+const ID_OPEN_WEB: u32 = 1015;
 const ID_PIN_DISPLAY: u32 = 1012;
 const ID_RESET_PIN: u32 = 1013;
 const ID_VIEW_LOGS: u32 = 1019;
-const ID_OPEN_CONFIG: u32 = 1020;
+const ID_EDIT_CONFIG: u32 = 1020;
 const ID_AUTOSTART: u32 = 1021;
-const ID_QUIT: u32 = 1030;
+const ID_RESTART: u32 = 1022;
+const ID_STOP: u32 = 1030;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayState {
@@ -101,13 +104,16 @@ impl TrayState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     TogglePause,
+    ToggleFollowWindow,
     ToggleRemote,
     ResetPin,
+    Restart,
     Quit,
 }
 
 enum TrayUpdate {
     State(TrayState),
+    FollowWindow(bool),
     Remote {
         enabled: bool,
         url: String,
@@ -126,15 +132,19 @@ enum MenuIconKey {
     Hint,
     Pause,
     Resume,
+    FollowOn,
+    FollowOff,
     RemoteOn,
     RemoteOff,
+    OpenWeb,
     Pin,
     ResetPin,
     Logs,
     Config,
     AutostartOn,
     AutostartOff,
-    Quit,
+    Restart,
+    Stop,
 }
 
 struct MenuIconCache {
@@ -218,6 +228,7 @@ impl Drop for TrayIcons {
 
 struct TrayThreadState {
     state: TrayState,
+    follow_window: bool,
     remote_enabled: bool,
     remote_url: String,
     remote_pin: String,
@@ -288,6 +299,11 @@ impl TrayHandle {
             let _ = self.update_tx.send(TrayUpdate::State(state));
             self.wake();
         }
+    }
+
+    pub fn set_follow_window(&mut self, follow: bool) {
+        let _ = self.update_tx.send(TrayUpdate::FollowWindow(follow));
+        self.wake();
     }
 
     pub fn set_remote_status(&mut self, enabled: bool, url: String, pin: String) {
@@ -436,6 +452,7 @@ fn run_tray_thread(
     TRAY_STATE.with(|slot| {
         *slot.borrow_mut() = Some(TrayThreadState {
             state: TrayState::Ready,
+            follow_window: true,
             remote_enabled: false,
             remote_url: String::new(),
             remote_pin: String::new(),
@@ -515,6 +532,9 @@ unsafe extern "system" fn tray_wnd_proc(
                                 Shell_NotifyIconW(NIM_MODIFY, &nid);
                             }
                         }
+                        TrayUpdate::FollowWindow(follow) => {
+                            st.follow_window = follow;
+                        }
                         TrayUpdate::Remote { enabled, url, pin } => {
                             st.remote_enabled = enabled;
                             st.remote_url = url;
@@ -583,6 +603,168 @@ unsafe fn insert_separator(hmenu: HMENU, pos: u32) {
     InsertMenuItemW(hmenu, pos, 1, &mii);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuRow {
+    Separator,
+    Item {
+        id: u32,
+        label: String,
+        state: u32,
+        icon: MenuIconKey,
+    },
+}
+
+fn build_menu_rows(
+    state: TrayState,
+    follow_window: bool,
+    remote_enabled: bool,
+    remote_url: &str,
+    remote_pin: &str,
+    autostart_enabled: bool,
+) -> Vec<MenuRow> {
+    let mut rows = Vec::with_capacity(18);
+
+    // 1. Bold header with UziMouse icon (1:1 with Linux tray header)
+    rows.push(MenuRow::Item {
+        id: ID_HEADER,
+        label: "UziMouse - Keyboard & Remote Control".to_string(),
+        state: MFS_ENABLED | MFS_DEFAULT,
+        icon: MenuIconKey::Header,
+    });
+
+    // 2. Live status indicator (MFS_ENABLED keeps Win32 colored icon from being desaturated)
+    rows.push(MenuRow::Item {
+        id: ID_STATUS,
+        label: state.status_label().to_string(),
+        state: MFS_ENABLED,
+        icon: state.status_icon_key(),
+    });
+
+    // 3. Quick controls hint (MFS_ENABLED keeps indigo keyboard icon in full color)
+    rows.push(MenuRow::Item {
+        id: ID_HINT,
+        label: "Shift: Grid  •  Ctrl: Free".to_string(),
+        state: MFS_ENABLED,
+        icon: MenuIconKey::Hint,
+    });
+
+    rows.push(MenuRow::Separator);
+
+    // 4. Pause / Resume + Virtual Desktop follow toggle
+    let (pause_label, pause_icon) = if state == TrayState::Paused {
+        ("Resume UziMouse", MenuIconKey::Resume)
+    } else {
+        ("Pause UziMouse", MenuIconKey::Pause)
+    };
+    rows.push(MenuRow::Item {
+        id: ID_TOGGLE_PAUSE,
+        label: pause_label.to_string(),
+        state: MFS_ENABLED,
+        icon: pause_icon,
+    });
+    rows.push(MenuRow::Item {
+        id: ID_TOGGLE_FOLLOW,
+        label: if follow_window {
+            "Follow Moved Window: ON".to_string()
+        } else {
+            "Follow Moved Window: OFF".to_string()
+        },
+        state: MFS_ENABLED,
+        icon: if follow_window {
+            MenuIconKey::FollowOn
+        } else {
+            MenuIconKey::FollowOff
+        },
+    });
+
+    rows.push(MenuRow::Separator);
+
+    // 5. Web Interface section (1:1 with Linux & UziClaw)
+    rows.push(MenuRow::Item {
+        id: ID_TOGGLE_REMOTE,
+        label: if remote_enabled {
+            "Web Interface: ON".to_string()
+        } else {
+            "Web Interface: OFF".to_string()
+        },
+        state: MFS_ENABLED,
+        icon: if remote_enabled {
+            MenuIconKey::RemoteOn
+        } else {
+            MenuIconKey::RemoteOff
+        },
+    });
+
+    if remote_enabled {
+        rows.push(MenuRow::Item {
+            id: ID_OPEN_WEB,
+            label: "Open UziMouse Web".to_string(),
+            state: if remote_url.is_empty() {
+                MFS_DISABLED
+            } else {
+                MFS_ENABLED
+            },
+            icon: MenuIconKey::OpenWeb,
+        });
+
+        if !remote_pin.is_empty() {
+            rows.push(MenuRow::Item {
+                id: ID_PIN_DISPLAY,
+                label: format!("Pairing PIN: {remote_pin} (Copy)"),
+                state: MFS_ENABLED,
+                icon: MenuIconKey::Pin,
+            });
+
+            rows.push(MenuRow::Item {
+                id: ID_RESET_PIN,
+                label: "Reset Pairing PIN".to_string(),
+                state: MFS_ENABLED,
+                icon: MenuIconKey::ResetPin,
+            });
+        }
+    }
+
+    rows.push(MenuRow::Separator);
+
+    // 6. Utility & service actions (1:1 with Linux & UziClaw)
+    rows.push(MenuRow::Item {
+        id: ID_VIEW_LOGS,
+        label: "View Live Logs (Terminal)".to_string(),
+        state: MFS_ENABLED,
+        icon: MenuIconKey::Logs,
+    });
+    rows.push(MenuRow::Item {
+        id: ID_EDIT_CONFIG,
+        label: "Edit Configuration".to_string(),
+        state: MFS_ENABLED,
+        icon: MenuIconKey::Config,
+    });
+    rows.push(MenuRow::Item {
+        id: ID_AUTOSTART,
+        label: "Start with Windows".to_string(),
+        state: MFS_ENABLED,
+        icon: if autostart_enabled {
+            MenuIconKey::AutostartOn
+        } else {
+            MenuIconKey::AutostartOff
+        },
+    });
+    rows.push(MenuRow::Item {
+        id: ID_RESTART,
+        label: "Restart Service".to_string(),
+        state: MFS_ENABLED,
+        icon: MenuIconKey::Restart,
+    });
+    rows.push(MenuRow::Item {
+        id: ID_STOP,
+        label: "Stop Service".to_string(),
+        state: MFS_ENABLED,
+        icon: MenuIconKey::Stop,
+    });
+
+    rows
+}
+
 unsafe fn show_context_menu(hwnd: HWND) {
     let hmenu = CreatePopupMenu();
     if hmenu.is_null() {
@@ -596,152 +778,29 @@ unsafe fn show_context_menu(hwnd: HWND) {
         };
         st.autostart_enabled = is_windows_autostart_enabled();
 
-        let mut pos = 0u32;
-
-        // 1. Bold header with UziMouse icon (clicking opens live logs, matching UziClaw)
-        let hdr_bmp = st.menu_icons.get(MenuIconKey::Header);
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_HEADER,
-            "UziMouse - Keyboard & Remote Control",
-            MFS_ENABLED | MFS_DEFAULT,
-            hdr_bmp,
+        let rows = build_menu_rows(
+            st.state,
+            st.follow_window,
+            st.remote_enabled,
+            &st.remote_url,
+            &st.remote_pin,
+            st.autostart_enabled,
         );
-        pos += 1;
 
-        // 2. Live status indicator with full-color glowing state dot
-        let status_bmp = st.menu_icons.get(st.state.status_icon_key());
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_STATUS,
-            st.state.status_label(),
-            MFS_DISABLED,
-            status_bmp,
-        );
-        pos += 1;
-
-        // 3. Quick controls hint with colored keyboard badge
-        let hint_bmp = st.menu_icons.get(MenuIconKey::Hint);
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_HINT,
-            "Shift: Grid  •  Ctrl: Free",
-            MFS_DISABLED,
-            hint_bmp,
-        );
-        pos += 1;
-
-        insert_separator(hmenu, pos);
-        pos += 1;
-
-        // 4. Pause / Resume with colored amber/emerald icon
-        let (pause_label, pause_key) = if st.state == TrayState::Paused {
-            ("Resume UziMouse", MenuIconKey::Resume)
-        } else {
-            ("Pause UziMouse", MenuIconKey::Pause)
-        };
-        let pause_bmp = st.menu_icons.get(pause_key);
-        insert_menu_item(hmenu, pos, ID_TOGGLE_PAUSE, pause_label, MFS_ENABLED, pause_bmp);
-        pos += 1;
-
-        // 5. Web Interface live toggle with colored sky-blue/slate icon
-        let remote_label = if st.remote_enabled {
-            "Web Interface: ON"
-        } else {
-            "Web Interface: OFF"
-        };
-        let remote_bmp = st.menu_icons.get(if st.remote_enabled {
-            MenuIconKey::RemoteOn
-        } else {
-            MenuIconKey::RemoteOff
-        });
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_TOGGLE_REMOTE,
-            remote_label,
-            MFS_ENABLED,
-            remote_bmp,
-        );
-        pos += 1;
-
-        // 6. Pairing PIN (click to copy!) & Reset PIN (shown while LAN Remote is enabled)
-        if st.remote_enabled && !st.remote_pin.is_empty() {
-            let pin_bmp = st.menu_icons.get(MenuIconKey::Pin);
-            insert_menu_item(
-                hmenu,
-                pos,
-                ID_PIN_DISPLAY,
-                &format!("Pairing PIN: {}  (Click to Copy)", st.remote_pin),
-                MFS_ENABLED,
-                pin_bmp,
-            );
-            pos += 1;
-
-            let reset_bmp = st.menu_icons.get(MenuIconKey::ResetPin);
-            insert_menu_item(
-                hmenu,
-                pos,
-                ID_RESET_PIN,
-                "Reset Pairing PIN (Revoke Devices)",
-                MFS_ENABLED,
-                reset_bmp,
-            );
-            pos += 1;
+        for (pos, row) in rows.into_iter().enumerate() {
+            match row {
+                MenuRow::Separator => insert_separator(hmenu, pos as u32),
+                MenuRow::Item {
+                    id,
+                    label,
+                    state,
+                    icon,
+                } => {
+                    let bmp = st.menu_icons.get(icon);
+                    insert_menu_item(hmenu, pos as u32, id, &label, state, bmp);
+                }
+            }
         }
-
-        insert_separator(hmenu, pos);
-        pos += 1;
-
-        // 7. View Live Logs (Terminal) — sky-blue terminal icon (matches UziClaw)
-        let logs_bmp = st.menu_icons.get(MenuIconKey::Logs);
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_VIEW_LOGS,
-            "View Live Logs (Terminal)",
-            MFS_ENABLED,
-            logs_bmp,
-        );
-        pos += 1;
-
-        // 8. Edit Configuration — orange sliders icon (matches UziClaw)
-        let cfg_bmp = st.menu_icons.get(MenuIconKey::Config);
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_OPEN_CONFIG,
-            "Edit Configuration (config.toml)",
-            MFS_ENABLED,
-            cfg_bmp,
-        );
-        pos += 1;
-
-        // 9. Start with Windows — emerald checkmark box / slate outline (matches UziClaw)
-        let auto_bmp = st.menu_icons.get(if st.autostart_enabled {
-            MenuIconKey::AutostartOn
-        } else {
-            MenuIconKey::AutostartOff
-        });
-        insert_menu_item(
-            hmenu,
-            pos,
-            ID_AUTOSTART,
-            "Start with Windows",
-            MFS_ENABLED,
-            auto_bmp,
-        );
-        pos += 1;
-
-        insert_separator(hmenu, pos);
-        pos += 1;
-
-        // 10. Stop UziMouse — red power icon (matches UziClaw)
-        let quit_bmp = st.menu_icons.get(MenuIconKey::Quit);
-        insert_menu_item(hmenu, pos, ID_QUIT, "Stop UziMouse", MFS_ENABLED, quit_bmp);
     });
 
     let mut pt = POINT { x: 0, y: 0 };
@@ -772,12 +831,31 @@ fn handle_menu_command(id: u32) {
                 }
             });
         }
+        ID_TOGGLE_FOLLOW => {
+            TRAY_STATE.with(|slot| {
+                if let Some(st) = slot.borrow().as_ref() {
+                    let _ = st.cmd_tx.send(TrayCommand::ToggleFollowWindow);
+                }
+            });
+        }
         ID_TOGGLE_REMOTE => {
             TRAY_STATE.with(|slot| {
                 if let Some(st) = slot.borrow().as_ref() {
                     let _ = st.cmd_tx.send(TrayCommand::ToggleRemote);
                 }
             });
+        }
+        ID_OPEN_WEB => {
+            let url = TRAY_STATE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .filter(|st| st.remote_enabled)
+                    .map(|st| st.remote_url.clone())
+                    .unwrap_or_default()
+            });
+            if !url.is_empty() {
+                open_url(&url);
+            }
         }
         ID_PIN_DISPLAY => {
             let pin = TRAY_STATE.with(|slot| {
@@ -803,7 +881,7 @@ fn handle_menu_command(id: u32) {
                 }
             });
         }
-        ID_OPEN_CONFIG => {
+        ID_EDIT_CONFIG => {
             open_config_file();
         }
         ID_AUTOSTART => {
@@ -814,7 +892,16 @@ fn handle_menu_command(id: u32) {
                 }
             });
         }
-        ID_QUIT => {
+        ID_RESTART => {
+            info!("Tray clicked: Restart Service");
+            TRAY_STATE.with(|slot| {
+                if let Some(st) = slot.borrow().as_ref() {
+                    let _ = st.cmd_tx.send(TrayCommand::Restart);
+                }
+            });
+        }
+        ID_STOP => {
+            info!("Tray clicked: Stop Service");
             TRAY_STATE.with(|slot| {
                 if let Some(st) = slot.borrow().as_ref() {
                     let _ = st.cmd_tx.send(TrayCommand::Quit);
@@ -822,6 +909,57 @@ fn handle_menu_command(id: u32) {
             });
         }
         _ => {}
+    }
+}
+
+/// Spawns a detached `uzimouse.exe --delay-ms 600` relaunch directly (no PowerShell needed).
+pub fn spawn_windows_restart() {
+    use std::process::Stdio;
+
+    let Ok(exe) = std::env::current_exe() else {
+        warn!("Failed to determine current executable path for restart");
+        return;
+    };
+
+    // Preserve original user CLI arguments while stripping any previous `--delay-ms <n>`.
+    let mut forwarded = Vec::new();
+    let mut raw_args = std::env::args().skip(1);
+    while let Some(arg) = raw_args.next() {
+        if arg == "--delay-ms" {
+            let _ = raw_args.next();
+            continue;
+        }
+        if arg.starts_with("--delay-ms=") {
+            continue;
+        }
+        forwarded.push(arg);
+    }
+
+    if let Err(err) = std::process::Command::new(&exe)
+        .arg("--delay-ms")
+        .arg("600")
+        .args(&forwarded)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        warn!("Failed to relaunch UziMouse directly: {err}");
+    }
+}
+
+fn open_url(url: &str) {
+    let verb = to_wide("open");
+    let target = to_wide(url);
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -842,11 +980,25 @@ fn open_live_logs() {
          Get-Content -LiteralPath '{escaped}' -Tail 50 -Wait"
     );
 
-    if let Err(err) = std::process::Command::new("powershell.exe")
-        .args(["-NoLogo", "-NoExit", "-Command", &ps_cmd])
-        .spawn()
-    {
-        warn!("Failed to open live logs terminal: {err}");
+    let params = format!("-NoLogo -NoExit -Command \"{ps_cmd}\"");
+    let verb_w = to_wide("open");
+    let exe_w = to_wide("powershell.exe");
+    let params_w = to_wide(&params);
+    let res = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb_w.as_ptr(),
+            exe_w.as_ptr(),
+            params_w.as_ptr(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as usize) <= 32 {
+        warn!(
+            "Failed to open live logs terminal via ShellExecuteW (code={})",
+            res as usize
+        );
     }
 }
 
@@ -1342,6 +1494,46 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
                 WHITE,
             );
         }
+        MenuIconKey::FollowOn => {
+            // Emerald rounded badge with white right-arrow (follow window across desktops)
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [34, 197, 94, 255],
+            );
+            let lw = (sf * 0.095).max(3.2);
+            c.draw_capsule(sf * 0.26, cy, sf * 0.66, cy, lw, WHITE);
+            c.draw_capsule(sf * 0.52, sf * 0.32, sf * 0.72, cy, lw, WHITE);
+            c.draw_capsule(sf * 0.52, sf * 0.68, sf * 0.72, cy, lw, WHITE);
+        }
+        MenuIconKey::FollowOff => {
+            // Muted slate outline badge with right-arrow
+            let slate = [148, 163, 184, 235];
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [148, 163, 184, 30],
+            );
+            c.stroke_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                (sf * 0.08).max(3.0),
+                slate,
+            );
+            let lw = (sf * 0.085).max(3.0);
+            c.draw_capsule(sf * 0.28, cy, sf * 0.64, cy, lw, slate);
+            c.draw_capsule(sf * 0.52, sf * 0.34, sf * 0.70, cy, lw, slate);
+            c.draw_capsule(sf * 0.52, sf * 0.66, sf * 0.70, cy, lw, slate);
+        }
         MenuIconKey::RemoteOn => {
             // Vivid sky-blue circle with crisp white Wi-Fi signal waves
             c.fill_circle(cx, cy, sf * 0.41, [14, 165, 233, 255]);
@@ -1367,6 +1559,15 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
             c.stroke_arc(cx, wy, sf * 0.16, sf * 0.06, 225.0, 315.0, slate);
             c.stroke_arc(cx, wy, sf * 0.27, sf * 0.06, 225.0, 315.0, slate);
         }
+        MenuIconKey::OpenWeb => {
+            // Vivid sky-blue globe with white meridians (matches UziClaw Open Web icon)
+            let blue = [14, 165, 233, 255];
+            c.fill_circle(cx, cy, sf * 0.41, blue);
+            let lw = (sf * 0.065).max(2.6);
+            c.stroke_arc(cx, cy, sf * 0.28, lw, 0.0, 359.0, WHITE);
+            c.draw_capsule(cx - sf * 0.28, cy, cx + sf * 0.28, cy, lw, WHITE);
+            c.draw_capsule(cx, cy - sf * 0.28, cx, cy + sf * 0.28, lw, WHITE);
+        }
         MenuIconKey::Pin => {
             // Warm gold rounded badge with crisp white key silhouette
             c.fill_rounded_rect(
@@ -1384,14 +1585,14 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
             c.draw_capsule(sf * 0.73, cy, sf * 0.73, sf * 0.60, sf * 0.07, WHITE);
         }
         MenuIconKey::ResetPin => {
-            // Vivid blue circular refresh arrow (exact UziClaw restart icon)
-            let blue = [59, 130, 246, 255];
-            c.stroke_arc(cx, cy, sf * 0.33, stroke, 35.0, 315.0, blue);
+            // Amber/orange circular refresh arrow (matches UziClaw; blue is reserved for Restart)
+            let amber = [245, 158, 11, 255];
+            c.stroke_arc(cx, cy, sf * 0.33, stroke, 35.0, 315.0, amber);
             c.fill_triangle(
                 (sf * 0.82, sf * 0.15),
                 (sf * 0.84, sf * 0.41),
                 (sf * 0.58, sf * 0.34),
-                blue,
+                amber,
             );
         }
         MenuIconKey::Logs => {
@@ -1461,8 +1662,19 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
                 [148, 163, 184, 225],
             );
         }
-        MenuIconKey::Quit => {
-            // Vibrant red power symbol (exact UziClaw quit icon)
+        MenuIconKey::Restart => {
+            // Vivid blue circular refresh arrow (exact UziClaw restart icon)
+            let blue = [59, 130, 246, 255];
+            c.stroke_arc(cx, cy, sf * 0.33, stroke, 35.0, 315.0, blue);
+            c.fill_triangle(
+                (sf * 0.82, sf * 0.15),
+                (sf * 0.84, sf * 0.41),
+                (sf * 0.58, sf * 0.34),
+                blue,
+            );
+        }
+        MenuIconKey::Stop => {
+            // Vibrant red power symbol (exact UziClaw stop icon)
             let red = [239, 68, 68, 255];
             c.stroke_arc(cx, sf * 0.52, sf * 0.31, stroke, -55.0, 235.0, red);
             c.draw_capsule(cx, sf * 0.14, cx, sf * 0.49, stroke, red);
@@ -1591,5 +1803,68 @@ fn create_hicon_from_png(png_bytes: &[u8]) -> Result<HICON> {
             );
         }
         Ok(hicon)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_matches_linux_and_uziclaw_standard() {
+        let rows = build_menu_rows(
+            TrayState::Ready,
+            true,
+            true,
+            "https://andreusd-yoga.local:8003",
+            "821957",
+            true,
+        );
+
+        let has_item = |target_id: u32, expected_label: &str| {
+            rows.iter().any(|r| {
+                matches!(r, MenuRow::Item { id, label, .. } if *id == target_id && label == expected_label)
+            })
+        };
+
+        assert!(has_item(ID_HEADER, "UziMouse - Keyboard & Remote Control"));
+        assert!(has_item(ID_STATUS, "Status: Ready"));
+        assert!(has_item(ID_TOGGLE_PAUSE, "Pause UziMouse"));
+        assert!(has_item(ID_TOGGLE_FOLLOW, "Follow Moved Window: ON"));
+        assert!(has_item(ID_TOGGLE_REMOTE, "Web Interface: ON"));
+        assert!(has_item(ID_OPEN_WEB, "Open UziMouse Web"));
+        assert!(has_item(ID_PIN_DISPLAY, "Pairing PIN: 821957 (Copy)"));
+        assert!(has_item(ID_RESET_PIN, "Reset Pairing PIN"));
+        assert!(has_item(ID_VIEW_LOGS, "View Live Logs (Terminal)"));
+        assert!(has_item(ID_EDIT_CONFIG, "Edit Configuration"));
+        assert!(has_item(ID_AUTOSTART, "Start with Windows"));
+        assert!(has_item(ID_RESTART, "Restart Service"));
+        assert!(has_item(ID_STOP, "Stop Service"));
+
+        let rows_off = build_menu_rows(
+            TrayState::Paused,
+            false,
+            false,
+            "https://andreusd-yoga.local:8003",
+            "821957",
+            false,
+        );
+        assert!(rows_off.iter().any(|r| matches!(
+            r,
+            MenuRow::Item { id, label, .. } if *id == ID_TOGGLE_PAUSE && label == "Resume UziMouse"
+        )));
+        assert!(rows_off.iter().any(|r| matches!(
+            r,
+            MenuRow::Item { id, label, icon, .. }
+            if *id == ID_TOGGLE_FOLLOW && label == "Follow Moved Window: OFF" && *icon == MenuIconKey::FollowOff
+        )));
+        assert!(rows_off.iter().any(|r| matches!(
+            r,
+            MenuRow::Item { id, label, icon, .. }
+            if *id == ID_TOGGLE_REMOTE && label == "Web Interface: OFF" && *icon == MenuIconKey::RemoteOff
+        )));
+        assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_OPEN_WEB)));
+        assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_PIN_DISPLAY)));
+        assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_RESET_PIN)));
     }
 }

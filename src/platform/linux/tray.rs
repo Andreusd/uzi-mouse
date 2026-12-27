@@ -26,6 +26,7 @@ const ID_SEP_1: i32 = 20;
 const ID_TOGGLE_PAUSE: i32 = 30;
 const ID_SEP_WEB: i32 = 35;
 const ID_TOGGLE_REMOTE: i32 = 31;
+const ID_OPEN_WEB: i32 = 34;
 const ID_PIN_DISPLAY: i32 = 32;
 const ID_RESET_PIN: i32 = 33;
 const ID_SEP_2: i32 = 40;
@@ -207,8 +208,6 @@ impl DBusMenu {
             "⏸️ Pause UziMouse"
         };
 
-        let _ = &remote_url;
-
         let mut children = vec![
             menu_item(
                 ID_HEADER,
@@ -224,19 +223,27 @@ impl DBusMenu {
             check_menu_item(ID_TOGGLE_REMOTE, "🌐 Web Interface", remote_on, true),
         ];
 
-        if remote_on && !remote_pin.is_empty() {
+        if remote_on {
             children.push(menu_item(
-                ID_PIN_DISPLAY,
-                &format!("🔑 Pairing PIN: {remote_pin} (Copy)"),
-                true,
+                ID_OPEN_WEB,
+                "↗️ Open UziMouse Web",
+                !remote_url.is_empty(),
                 false,
             ));
-            children.push(menu_item(
-                ID_RESET_PIN,
-                "♻️ Reset Pairing PIN",
-                true,
-                false,
-            ));
+            if !remote_pin.is_empty() {
+                children.push(menu_item(
+                    ID_PIN_DISPLAY,
+                    &format!("🔑 Pairing PIN: {remote_pin} (Copy)"),
+                    true,
+                    false,
+                ));
+                children.push(menu_item(
+                    ID_RESET_PIN,
+                    "♻️ Reset Pairing PIN",
+                    true,
+                    false,
+                ));
+            }
         }
 
         children.extend([
@@ -316,7 +323,6 @@ impl DBusMenu {
                 props.insert("enabled".to_string(), OwnedValue::from(true));
             }
             ID_TOGGLE_REMOTE => {
-                let _ = remote_url;
                 props.insert(
                     "label".to_string(),
                     OwnedValue::from(zbus::zvariant::Str::from("🌐 Web Interface")),
@@ -329,6 +335,16 @@ impl DBusMenu {
                 props.insert(
                     "toggle-state".to_string(),
                     OwnedValue::from(if remote_on { 1_i32 } else { 0_i32 }),
+                );
+            }
+            ID_OPEN_WEB => {
+                props.insert(
+                    "label".to_string(),
+                    OwnedValue::from(zbus::zvariant::Str::from("↗️ Open UziMouse Web")),
+                );
+                props.insert(
+                    "enabled".to_string(),
+                    OwnedValue::from(!remote_url.is_empty()),
                 );
             }
             ID_PIN_DISPLAY => {
@@ -527,6 +543,13 @@ impl DBusMenu {
             ID_TOGGLE_REMOTE => {
                 if let Ok(s) = self.shared.lock() {
                     let _ = s.cmd_tx.send(TrayCommand::ToggleRemote);
+                }
+            }
+            ID_OPEN_WEB => {
+                if let Ok(s) = self.shared.lock() {
+                    if !s.remote_url.is_empty() {
+                        let _ = Command::new("xdg-open").arg(&s.remote_url).spawn();
+                    }
                 }
             }
             ID_PIN_DISPLAY => {

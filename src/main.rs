@@ -30,6 +30,10 @@ struct Cli {
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
 
+    /// Optional startup delay in ms (used for self-restart without spawning PowerShell)
+    #[arg(long, hide = true, global = true)]
+    delay_ms: Option<u64>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -111,6 +115,9 @@ fn main() -> Result<()> {
     attach_parent_console_if_needed();
 
     let cli = Cli::parse();
+    if let Some(ms) = cli.delay_ms {
+        std::thread::sleep(Duration::from_millis(ms.min(5_000)));
+    }
     let cfg_path = cli.config.as_deref();
 
     match cli.command.unwrap_or(Commands::Run { hide_console: false }) {
@@ -342,11 +349,12 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         })?;
 
     let scheme = if remote_cfg.tls { "https" } else { "http" };
-    let lan_label = format!(
-        "{scheme}://{}:{}",
-        detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string()),
-        remote_cfg.port
-    );
+    let resolve_lan_label = || -> String {
+        let host = remote::tls::mdns_host()
+            .or_else(detect_lan_ip)
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("{scheme}://{host}:{}", remote_cfg.port)
+    };
     let current_pin_display = || -> String {
         if remote_cfg.require_pin {
             remote_auth.pin()
@@ -365,6 +373,12 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         }
     } else {
         None
+    };
+    // Avoid touching any UDP/TCP sockets at startup when LAN Remote is disabled.
+    let mut lan_label = if remote_server.is_some() {
+        resolve_lan_label()
+    } else {
+        String::new()
     };
 
     let mut tray = match TrayHandle::start() {
@@ -441,6 +455,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                                 Ok(srv) => {
                                     let _ = srv.url();
                                     remote_server = Some(srv);
+                                    lan_label = resolve_lan_label();
                                     if let Err(err) = Config::save_remote_enabled(cfg_path, true) {
                                         warn!("Failed to persist remote.enabled=true: {err:#}");
                                     }
@@ -798,11 +813,12 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         })?;
 
     let scheme = if remote_cfg.tls { "https" } else { "http" };
-    let lan_label = format!(
-        "{scheme}://{}:{}",
-        detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string()),
-        remote_cfg.port
-    );
+    let resolve_lan_label = || -> String {
+        let host = remote::tls::mdns_host()
+            .or_else(detect_lan_ip)
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("{scheme}://{host}:{}", remote_cfg.port)
+    };
     let current_pin_display = || -> String {
         if remote_cfg.require_pin {
             remote_auth.pin()
@@ -822,9 +838,19 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     } else {
         None
     };
+    // Avoid touching any UDP/TCP sockets at startup when LAN Remote is disabled.
+    let mut lan_label = if remote_server.is_some() {
+        resolve_lan_label()
+    } else {
+        String::new()
+    };
+
+    let move_window_hotkeys = cfg.desktop.move_window_hotkeys;
+    let mut follow_moved_window = cfg.desktop.follow_moved_window;
 
     let mut tray = match TrayHandle::start() {
         Ok(mut t) => {
+            t.set_follow_window(follow_moved_window);
             t.set_remote_status(
                 remote_server.is_some(),
                 lan_label.clone(),
@@ -838,7 +864,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         }
     };
 
-    let mut input = WinInputHandle::start()?;
+    let mut input = WinInputHandle::start(move_window_hotkeys)?;
     let mut engine = AppEngine::new(cfg);
 
     let running = Arc::new(AtomicBool::new(true));
@@ -848,10 +874,17 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         r.store(false, Ordering::SeqCst);
     });
 
-    info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
+    if move_window_hotkeys {
+        info!(
+            "Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode, Win+Ctrl+Shift+Left/Right to move windows across desktops (follow={follow_moved_window})."
+        );
+    } else {
+        info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
+    }
 
     let mut last_tick = Instant::now();
     let mut speed_save = PendingSpeedSave::new();
+    let mut restart_requested = false;
 
     while running.load(Ordering::SeqCst) {
         // Process tray menu actions
@@ -870,6 +903,16 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                             input.set_grab(false);
                         }
                     }
+                    TrayCommand::ToggleFollowWindow => {
+                        follow_moved_window = !follow_moved_window;
+                        info!("Follow moved window across desktops -> {follow_moved_window}");
+                        if let Err(err) =
+                            Config::save_follow_moved_window(cfg_path, follow_moved_window)
+                        {
+                            warn!("Failed to persist desktop.follow_moved_window: {err:#}");
+                        }
+                        t.set_follow_window(follow_moved_window);
+                    }
                     TrayCommand::ToggleRemote => {
                         if let Some(mut srv) = remote_server.take() {
                             srv.stop();
@@ -886,6 +929,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                                 Ok(srv) => {
                                     let _ = srv.url();
                                     remote_server = Some(srv);
+                                    lan_label = resolve_lan_label();
                                     if let Err(err) = Config::save_remote_enabled(cfg_path, true) {
                                         warn!("Failed to persist remote.enabled=true: {err:#}");
                                     }
@@ -921,6 +965,11 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                         }
                         Err(err) => warn!("Failed to rotate pairing PIN: {err:#}"),
                     },
+                    TrayCommand::Restart => {
+                        info!("Restart requested from system tray.");
+                        restart_requested = true;
+                        running.store(false, Ordering::SeqCst);
+                    }
                     TrayCommand::Quit => {
                         info!("Quit requested from system tray.");
                         running.store(false, Ordering::SeqCst);
@@ -950,6 +999,19 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                         input.set_grab(false);
                     }
                     GrabTransition::None => {}
+                }
+            }
+            Ok(WinInputEvent::MoveWindowDesktop(dir)) => {
+                if let Err(err) =
+                    platform::windows::desktop::move_foreground_window_to_adjacent_desktop(
+                        dir,
+                        follow_moved_window,
+                    )
+                {
+                    warn!(
+                        "Failed to move foreground window to {} virtual desktop: {err:#}",
+                        dir.label()
+                    );
                 }
             }
             Ok(WinInputEvent::ResetState) => {
@@ -1007,6 +1069,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     overlay.stop();
     if let Some(mut t) = tray {
         t.stop();
+    }
+    if restart_requested {
+        info!("Spawning detached UziMouse restart...");
+        platform::windows::tray::spawn_windows_restart();
     }
     Ok(())
 }

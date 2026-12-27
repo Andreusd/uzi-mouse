@@ -1,4 +1,5 @@
 use crate::core::keys::{KeyCode, KeyEvent, KeyState, KeyboardLayout};
+use crate::platform::windows::desktop::DesktopDirection;
 use anyhow::{bail, Result};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -51,6 +52,9 @@ const STALE_PRESS_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy)]
 pub enum WinInputEvent {
     Key(KeyEvent),
+    /// Global Windows shortcut `Win+Ctrl+Shift+Left/Right` to move the focused window between
+    /// virtual desktops.
+    MoveWindowDesktop(DesktopDirection),
     /// Emitted after OS sleep/Modern Standby resume, session lock/unlock, or hook refresh so
     /// `AppEngine` clears any stale held keys in `TapDetector`.
     ResetState,
@@ -59,6 +63,7 @@ pub enum WinInputEvent {
 struct HookThreadState {
     tx: Sender<WinInputEvent>,
     grabbed: Arc<AtomicBool>,
+    desktop_hotkeys_enabled: Arc<AtomicBool>,
     hook: HHOOK,
     pressed_keys: HashMap<KeyCode, Instant>,
     swallowed_keys: HashSet<KeyCode>,
@@ -111,18 +116,19 @@ pub struct WinInputHandle {
 }
 
 impl WinInputHandle {
-    pub fn start() -> Result<Self> {
+    pub fn start(desktop_hotkeys_enabled: bool) -> Result<Self> {
         let (ev_tx, ev_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
         let grabbed = Arc::new(AtomicBool::new(false));
         let grabbed_clone = Arc::clone(&grabbed);
+        let desktop_hotkeys = Arc::new(AtomicBool::new(desktop_hotkeys_enabled));
         let hook_thread_id = Arc::new(AtomicU32::new(0));
         let tid_clone = Arc::clone(&hook_thread_id);
 
         let thread = thread::Builder::new()
             .name("uzimouse-win-hook".to_string())
             .spawn(move || {
-                run_hook_thread(ev_tx, grabbed_clone, tid_clone, ready_tx);
+                run_hook_thread(ev_tx, grabbed_clone, desktop_hotkeys, tid_clone, ready_tx);
             })?;
 
         match ready_rx.recv() {
@@ -181,6 +187,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 fn run_hook_thread(
     tx: Sender<WinInputEvent>,
     grabbed: Arc<AtomicBool>,
+    desktop_hotkeys_enabled: Arc<AtomicBool>,
     tid_out: Arc<AtomicU32>,
     ready_tx: mpsc::SyncSender<Result<u32>>,
 ) {
@@ -203,6 +210,7 @@ fn run_hook_thread(
         *slot.borrow_mut() = Some(HookThreadState {
             tx,
             grabbed,
+            desktop_hotkeys_enabled,
             hook,
             pressed_keys: HashMap::new(),
             swallowed_keys: HashSet::new(),
@@ -415,6 +423,21 @@ unsafe extern "system" fn keyboard_hook_proc(
 
         let is_grabbed = state.grabbed.load(Ordering::SeqCst);
 
+        // Global Windows virtual-desktop window-move shortcut: Win+Ctrl+Shift+Left/Right.
+        // Intercepted and swallowed before Explorer sees Win+Ctrl+Left/Right.
+        if !is_grabbed
+            && is_down
+            && state.desktop_hotkeys_enabled.load(Ordering::Relaxed)
+        {
+            if let Some(dir) = match_move_window_hotkey(&state.pressed_keys, key_code) {
+                state.swallowed_keys.insert(key_code);
+                if key_state == KeyState::Press {
+                    let _ = state.tx.send(WinInputEvent::MoveWindowDesktop(dir));
+                }
+                return true;
+            }
+        }
+
         let should_swallow = if is_down {
             if is_grabbed {
                 state.swallowed_keys.insert(key_code);
@@ -444,6 +467,30 @@ unsafe extern "system" fn keyboard_hook_proc(
         1
     } else {
         CallNextHookEx(ptr::null_mut(), code, wparam, lparam)
+    }
+}
+
+/// Checks whether `key_code` (`ArrowLeft`/`ArrowRight`) was pressed while `Win+Ctrl+Shift`
+/// (and not `Alt`) are held down.
+fn match_move_window_hotkey(
+    pressed: &HashMap<KeyCode, Instant>,
+    key_code: KeyCode,
+) -> Option<DesktopDirection> {
+    let dir = match key_code {
+        KeyCode::ArrowLeft => DesktopDirection::Left,
+        KeyCode::ArrowRight => DesktopDirection::Right,
+        _ => return None,
+    };
+    let win = pressed.contains_key(&KeyCode::MetaLeft) || pressed.contains_key(&KeyCode::MetaRight);
+    let ctrl =
+        pressed.contains_key(&KeyCode::ControlLeft) || pressed.contains_key(&KeyCode::ControlRight);
+    let shift =
+        pressed.contains_key(&KeyCode::ShiftLeft) || pressed.contains_key(&KeyCode::ShiftRight);
+    let alt = pressed.contains_key(&KeyCode::AltLeft) || pressed.contains_key(&KeyCode::AltRight);
+    if win && ctrl && shift && !alt {
+        Some(dir)
+    } else {
+        None
     }
 }
 
@@ -688,5 +735,33 @@ mod tests {
         // Fallback when scanCode == 0
         assert_eq!(map_win32_key(0, VK_ABNT_C1, false), KeyCode::IntlRo);
         assert_eq!(map_win32_key(0, 0x41, false), KeyCode::KeyA);
+    }
+
+    #[test]
+    fn matches_win_ctrl_shift_arrow_hotkey_only() {
+        let now = Instant::now();
+        let mut pressed = HashMap::new();
+        pressed.insert(KeyCode::MetaLeft, now);
+        pressed.insert(KeyCode::ControlLeft, now);
+        pressed.insert(KeyCode::ShiftLeft, now);
+
+        assert_eq!(
+            match_move_window_hotkey(&pressed, KeyCode::ArrowLeft),
+            Some(DesktopDirection::Left)
+        );
+        assert_eq!(
+            match_move_window_hotkey(&pressed, KeyCode::ArrowRight),
+            Some(DesktopDirection::Right)
+        );
+        assert_eq!(match_move_window_hotkey(&pressed, KeyCode::ArrowUp), None);
+
+        // Plain Win+Ctrl+Right (native desktop switch) must NOT match
+        pressed.remove(&KeyCode::ShiftLeft);
+        assert_eq!(match_move_window_hotkey(&pressed, KeyCode::ArrowRight), None);
+
+        // Win+Ctrl+Shift+Alt+Right must NOT match
+        pressed.insert(KeyCode::ShiftRight, now);
+        pressed.insert(KeyCode::AltLeft, now);
+        assert_eq!(match_move_window_hotkey(&pressed, KeyCode::ArrowRight), None);
     }
 }

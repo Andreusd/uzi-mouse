@@ -46,6 +46,22 @@ pub fn local_hostname() -> String {
     }
 }
 
+/// Returns the lowercase mDNS hostname (`<hostname>.local`) when a real hostname is configured,
+/// providing a stable LAN URL that survives DHCP IP changes and matches our TLS certificate SANs.
+pub fn mdns_host() -> Option<String> {
+    let raw = local_hostname();
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".local") {
+        Some(lower)
+    } else {
+        Some(format!("{lower}.local"))
+    }
+}
+
 /// Ensures a local ECDSA P-256 self-signed TLS certificate exists and loads it into `rustls::ServerConfig`.
 pub fn load_or_generate_tls_config() -> Result<Arc<ServerConfig>> {
     let dir = tls_dir();
@@ -63,8 +79,12 @@ fn load_tls_config_from_files(cert_path: &Path, key_path: &Path) -> Result<Arc<S
     let certs = load_certs(cert_path)?;
     let key = load_private_key(key_path)?;
 
-    let cfg =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // Keep `ring` as the TLS crypto provider so builds stay self-contained without requiring
+    // `cmake`/`nasm` on Windows GNU toolchains (and share `ring` with `rcgen`).
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+
+    let cfg = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .context("Failed to select TLS protocol versions")?
             .with_no_client_auth()
