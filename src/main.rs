@@ -852,6 +852,7 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     let mut last_tick = Instant::now();
     let mut speed_save = PendingSpeedSave::new();
+    let mut restart_requested = false;
 
     while running.load(Ordering::SeqCst) {
         // Process tray menu actions
@@ -921,6 +922,11 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
                         }
                         Err(err) => warn!("Failed to rotate pairing PIN: {err:#}"),
                     },
+                    TrayCommand::Restart => {
+                        info!("Restart requested from system tray.");
+                        restart_requested = true;
+                        running.store(false, Ordering::SeqCst);
+                    }
                     TrayCommand::Quit => {
                         info!("Quit requested from system tray.");
                         running.store(false, Ordering::SeqCst);
@@ -1007,6 +1013,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     overlay.stop();
     if let Some(mut t) = tray {
         t.stop();
+    }
+    if restart_requested {
+        info!("Spawning detached UziMouse restart...");
+        platform::windows::tray::spawn_windows_restart();
     }
     Ok(())
 }
