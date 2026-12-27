@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
     InsertMenuItemW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO, MENUITEMINFOW,
-    MFS_DEFAULT, MFS_ENABLED, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE,
+    MFS_DEFAULT, MFS_DISABLED, MFS_ENABLED, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE,
     MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, SM_CXSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
     WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
@@ -55,6 +55,7 @@ const ID_HINT: u32 = 1003;
 const ID_TOGGLE_PAUSE: u32 = 1010;
 const ID_TOGGLE_FOLLOW: u32 = 1014;
 const ID_TOGGLE_REMOTE: u32 = 1011;
+const ID_OPEN_WEB: u32 = 1015;
 const ID_PIN_DISPLAY: u32 = 1012;
 const ID_RESET_PIN: u32 = 1013;
 const ID_VIEW_LOGS: u32 = 1019;
@@ -135,6 +136,7 @@ enum MenuIconKey {
     FollowOff,
     RemoteOn,
     RemoteOff,
+    OpenWeb,
     Pin,
     ResetPin,
     Logs,
@@ -616,6 +618,7 @@ fn build_menu_rows(
     state: TrayState,
     follow_window: bool,
     remote_enabled: bool,
+    remote_url: &str,
     remote_pin: &str,
     autostart_enabled: bool,
 ) -> Vec<MenuRow> {
@@ -692,20 +695,33 @@ fn build_menu_rows(
         },
     });
 
-    if remote_enabled && !remote_pin.is_empty() {
+    if remote_enabled {
         rows.push(MenuRow::Item {
-            id: ID_PIN_DISPLAY,
-            label: format!("Pairing PIN: {remote_pin} (Copy)"),
-            state: MFS_ENABLED,
-            icon: MenuIconKey::Pin,
+            id: ID_OPEN_WEB,
+            label: "Open UziMouse Web".to_string(),
+            state: if remote_url.is_empty() {
+                MFS_DISABLED
+            } else {
+                MFS_ENABLED
+            },
+            icon: MenuIconKey::OpenWeb,
         });
 
-        rows.push(MenuRow::Item {
-            id: ID_RESET_PIN,
-            label: "Reset Pairing PIN".to_string(),
-            state: MFS_ENABLED,
-            icon: MenuIconKey::ResetPin,
-        });
+        if !remote_pin.is_empty() {
+            rows.push(MenuRow::Item {
+                id: ID_PIN_DISPLAY,
+                label: format!("Pairing PIN: {remote_pin} (Copy)"),
+                state: MFS_ENABLED,
+                icon: MenuIconKey::Pin,
+            });
+
+            rows.push(MenuRow::Item {
+                id: ID_RESET_PIN,
+                label: "Reset Pairing PIN".to_string(),
+                state: MFS_ENABLED,
+                icon: MenuIconKey::ResetPin,
+            });
+        }
     }
 
     rows.push(MenuRow::Separator);
@@ -766,6 +782,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             st.state,
             st.follow_window,
             st.remote_enabled,
+            &st.remote_url,
             &st.remote_pin,
             st.autostart_enabled,
         );
@@ -827,6 +844,18 @@ fn handle_menu_command(id: u32) {
                     let _ = st.cmd_tx.send(TrayCommand::ToggleRemote);
                 }
             });
+        }
+        ID_OPEN_WEB => {
+            let url = TRAY_STATE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .filter(|st| st.remote_enabled)
+                    .map(|st| st.remote_url.clone())
+                    .unwrap_or_default()
+            });
+            if !url.is_empty() {
+                open_url(&url);
+            }
         }
         ID_PIN_DISPLAY => {
             let pin = TRAY_STATE.with(|slot| {
@@ -916,6 +945,21 @@ pub fn spawn_windows_restart() {
         .spawn()
     {
         warn!("Failed to relaunch UziMouse directly: {err}");
+    }
+}
+
+fn open_url(url: &str) {
+    let verb = to_wide("open");
+    let target = to_wide(url);
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -1501,6 +1545,15 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
             c.stroke_arc(cx, wy, sf * 0.16, sf * 0.06, 225.0, 315.0, slate);
             c.stroke_arc(cx, wy, sf * 0.27, sf * 0.06, 225.0, 315.0, slate);
         }
+        MenuIconKey::OpenWeb => {
+            // Vivid sky-blue globe with white meridians (matches UziClaw Open Web icon)
+            let blue = [14, 165, 233, 255];
+            c.fill_circle(cx, cy, sf * 0.41, blue);
+            let lw = (sf * 0.065).max(2.6);
+            c.stroke_arc(cx, cy, sf * 0.28, lw, 0.0, 359.0, WHITE);
+            c.draw_capsule(cx - sf * 0.28, cy, cx + sf * 0.28, cy, lw, WHITE);
+            c.draw_capsule(cx, cy - sf * 0.28, cx, cy + sf * 0.28, lw, WHITE);
+        }
         MenuIconKey::Pin => {
             // Warm gold rounded badge with crisp white key silhouette
             c.fill_rounded_rect(
@@ -1745,7 +1798,14 @@ mod tests {
 
     #[test]
     fn menu_matches_linux_and_uziclaw_standard() {
-        let rows = build_menu_rows(TrayState::Ready, true, true, "821957", true);
+        let rows = build_menu_rows(
+            TrayState::Ready,
+            true,
+            true,
+            "https://192.168.0.21:8787",
+            "821957",
+            true,
+        );
 
         let has_item = |target_id: u32, expected_label: &str| {
             rows.iter().any(|r| {
@@ -1758,6 +1818,7 @@ mod tests {
         assert!(has_item(ID_TOGGLE_PAUSE, "Pause UziMouse"));
         assert!(has_item(ID_TOGGLE_FOLLOW, "Follow Moved Window: ON"));
         assert!(has_item(ID_TOGGLE_REMOTE, "Web Interface: ON"));
+        assert!(has_item(ID_OPEN_WEB, "Open UziMouse Web"));
         assert!(has_item(ID_PIN_DISPLAY, "Pairing PIN: 821957 (Copy)"));
         assert!(has_item(ID_RESET_PIN, "Reset Pairing PIN"));
         assert!(has_item(ID_VIEW_LOGS, "View Live Logs (Terminal)"));
@@ -1766,7 +1827,14 @@ mod tests {
         assert!(has_item(ID_RESTART, "Restart Service"));
         assert!(has_item(ID_STOP, "Stop Service"));
 
-        let rows_off = build_menu_rows(TrayState::Paused, false, false, "821957", false);
+        let rows_off = build_menu_rows(
+            TrayState::Paused,
+            false,
+            false,
+            "https://192.168.0.21:8787",
+            "821957",
+            false,
+        );
         assert!(rows_off.iter().any(|r| matches!(
             r,
             MenuRow::Item { id, label, .. } if *id == ID_TOGGLE_PAUSE && label == "Resume UziMouse"
@@ -1781,6 +1849,7 @@ mod tests {
             MenuRow::Item { id, label, icon, .. }
             if *id == ID_TOGGLE_REMOTE && label == "Web Interface: OFF" && *icon == MenuIconKey::RemoteOff
         )));
+        assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_OPEN_WEB)));
         assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_PIN_DISPLAY)));
         assert!(!rows_off.iter().any(|r| matches!(r, MenuRow::Item { id, .. } if *id == ID_RESET_PIN)));
     }
