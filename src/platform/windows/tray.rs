@@ -53,6 +53,7 @@ const ID_HEADER: u32 = 1001;
 const ID_STATUS: u32 = 1002;
 const ID_HINT: u32 = 1003;
 const ID_TOGGLE_PAUSE: u32 = 1010;
+const ID_TOGGLE_FOLLOW: u32 = 1014;
 const ID_TOGGLE_REMOTE: u32 = 1011;
 const ID_PIN_DISPLAY: u32 = 1012;
 const ID_RESET_PIN: u32 = 1013;
@@ -102,6 +103,7 @@ impl TrayState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     TogglePause,
+    ToggleFollowWindow,
     ToggleRemote,
     ResetPin,
     Restart,
@@ -110,6 +112,7 @@ pub enum TrayCommand {
 
 enum TrayUpdate {
     State(TrayState),
+    FollowWindow(bool),
     Remote {
         enabled: bool,
         url: String,
@@ -128,6 +131,8 @@ enum MenuIconKey {
     Hint,
     Pause,
     Resume,
+    FollowOn,
+    FollowOff,
     RemoteOn,
     RemoteOff,
     Pin,
@@ -221,6 +226,7 @@ impl Drop for TrayIcons {
 
 struct TrayThreadState {
     state: TrayState,
+    follow_window: bool,
     remote_enabled: bool,
     remote_url: String,
     remote_pin: String,
@@ -291,6 +297,11 @@ impl TrayHandle {
             let _ = self.update_tx.send(TrayUpdate::State(state));
             self.wake();
         }
+    }
+
+    pub fn set_follow_window(&mut self, follow: bool) {
+        let _ = self.update_tx.send(TrayUpdate::FollowWindow(follow));
+        self.wake();
     }
 
     pub fn set_remote_status(&mut self, enabled: bool, url: String, pin: String) {
@@ -439,6 +450,7 @@ fn run_tray_thread(
     TRAY_STATE.with(|slot| {
         *slot.borrow_mut() = Some(TrayThreadState {
             state: TrayState::Ready,
+            follow_window: true,
             remote_enabled: false,
             remote_url: String::new(),
             remote_pin: String::new(),
@@ -517,6 +529,9 @@ unsafe extern "system" fn tray_wnd_proc(
                                 );
                                 Shell_NotifyIconW(NIM_MODIFY, &nid);
                             }
+                        }
+                        TrayUpdate::FollowWindow(follow) => {
+                            st.follow_window = follow;
                         }
                         TrayUpdate::Remote { enabled, url, pin } => {
                             st.remote_enabled = enabled;
@@ -599,11 +614,12 @@ enum MenuRow {
 
 fn build_menu_rows(
     state: TrayState,
+    follow_window: bool,
     remote_enabled: bool,
     remote_pin: &str,
     autostart_enabled: bool,
 ) -> Vec<MenuRow> {
-    let mut rows = Vec::with_capacity(16);
+    let mut rows = Vec::with_capacity(18);
 
     // 1. Bold header with UziMouse icon (1:1 with Linux tray header)
     rows.push(MenuRow::Item {
@@ -631,7 +647,7 @@ fn build_menu_rows(
 
     rows.push(MenuRow::Separator);
 
-    // 4. Pause / Resume
+    // 4. Pause / Resume + Virtual Desktop follow toggle
     let (pause_label, pause_icon) = if state == TrayState::Paused {
         ("Resume UziMouse", MenuIconKey::Resume)
     } else {
@@ -642,6 +658,20 @@ fn build_menu_rows(
         label: pause_label.to_string(),
         state: MFS_ENABLED,
         icon: pause_icon,
+    });
+    rows.push(MenuRow::Item {
+        id: ID_TOGGLE_FOLLOW,
+        label: if follow_window {
+            "Follow Moved Window: ON".to_string()
+        } else {
+            "Follow Moved Window: OFF".to_string()
+        },
+        state: MFS_ENABLED,
+        icon: if follow_window {
+            MenuIconKey::FollowOn
+        } else {
+            MenuIconKey::FollowOff
+        },
     });
 
     rows.push(MenuRow::Separator);
@@ -734,6 +764,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         let rows = build_menu_rows(
             st.state,
+            st.follow_window,
             st.remote_enabled,
             &st.remote_pin,
             st.autostart_enabled,
@@ -780,6 +811,13 @@ fn handle_menu_command(id: u32) {
             TRAY_STATE.with(|slot| {
                 if let Some(st) = slot.borrow().as_ref() {
                     let _ = st.cmd_tx.send(TrayCommand::TogglePause);
+                }
+            });
+        }
+        ID_TOGGLE_FOLLOW => {
+            TRAY_STATE.with(|slot| {
+                if let Some(st) = slot.borrow().as_ref() {
+                    let _ = st.cmd_tx.send(TrayCommand::ToggleFollowWindow);
                 }
             });
         }
@@ -845,47 +883,39 @@ fn handle_menu_command(id: u32) {
     }
 }
 
-/// Spawns a detached hidden helper that waits briefly for cleanup and relaunches `uzimouse.exe`.
+/// Spawns a detached `uzimouse.exe --delay-ms 600` relaunch directly (no PowerShell needed).
 pub fn spawn_windows_restart() {
-    use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let Ok(exe) = std::env::current_exe() else {
         warn!("Failed to determine current executable path for restart");
         return;
     };
-    let target_escaped = exe.to_string_lossy().replace('\'', "''");
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let ps_script = if args.is_empty() {
-        format!("Start-Sleep -Milliseconds 600; Start-Process -FilePath '{target_escaped}'")
-    } else {
-        let arg_list = args
-            .iter()
-            .map(|a| format!("'{}'", a.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "Start-Sleep -Milliseconds 600; Start-Process -FilePath '{target_escaped}' -ArgumentList @({arg_list})"
-        )
-    };
 
-    if let Err(err) = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &ps_script,
-        ])
+    // Preserve original user CLI arguments while stripping any previous `--delay-ms <n>`.
+    let mut forwarded = Vec::new();
+    let mut raw_args = std::env::args().skip(1);
+    while let Some(arg) = raw_args.next() {
+        if arg == "--delay-ms" {
+            let _ = raw_args.next();
+            continue;
+        }
+        if arg.starts_with("--delay-ms=") {
+            continue;
+        }
+        forwarded.push(arg);
+    }
+
+    if let Err(err) = std::process::Command::new(&exe)
+        .arg("--delay-ms")
+        .arg("600")
+        .args(&forwarded)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
     {
-        warn!("Failed to spawn UziMouse restart helper: {err}");
+        warn!("Failed to relaunch UziMouse directly: {err}");
     }
 }
 
@@ -1406,6 +1436,46 @@ fn render_menu_icon_rgba(key: MenuIconKey, target_size: i32) -> Vec<u8> {
                 WHITE,
             );
         }
+        MenuIconKey::FollowOn => {
+            // Emerald rounded badge with white right-arrow (follow window across desktops)
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [34, 197, 94, 255],
+            );
+            let lw = (sf * 0.095).max(3.2);
+            c.draw_capsule(sf * 0.26, cy, sf * 0.66, cy, lw, WHITE);
+            c.draw_capsule(sf * 0.52, sf * 0.32, sf * 0.72, cy, lw, WHITE);
+            c.draw_capsule(sf * 0.52, sf * 0.68, sf * 0.72, cy, lw, WHITE);
+        }
+        MenuIconKey::FollowOff => {
+            // Muted slate outline badge with right-arrow
+            let slate = [148, 163, 184, 235];
+            c.fill_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                [148, 163, 184, 30],
+            );
+            c.stroke_rounded_rect(
+                pad,
+                pad,
+                sf - 2.0 * pad,
+                sf - 2.0 * pad,
+                sf * 0.20,
+                (sf * 0.08).max(3.0),
+                slate,
+            );
+            let lw = (sf * 0.085).max(3.0);
+            c.draw_capsule(sf * 0.28, cy, sf * 0.64, cy, lw, slate);
+            c.draw_capsule(sf * 0.52, sf * 0.34, sf * 0.70, cy, lw, slate);
+            c.draw_capsule(sf * 0.52, sf * 0.66, sf * 0.70, cy, lw, slate);
+        }
         MenuIconKey::RemoteOn => {
             // Vivid sky-blue circle with crisp white Wi-Fi signal waves
             c.fill_circle(cx, cy, sf * 0.41, [14, 165, 233, 255]);
@@ -1675,7 +1745,7 @@ mod tests {
 
     #[test]
     fn menu_matches_linux_and_uziclaw_standard() {
-        let rows = build_menu_rows(TrayState::Ready, true, "821957", true);
+        let rows = build_menu_rows(TrayState::Ready, true, true, "821957", true);
 
         let has_item = |target_id: u32, expected_label: &str| {
             rows.iter().any(|r| {
@@ -1686,6 +1756,7 @@ mod tests {
         assert!(has_item(ID_HEADER, "UziMouse - Keyboard & Remote Control"));
         assert!(has_item(ID_STATUS, "Status: Ready"));
         assert!(has_item(ID_TOGGLE_PAUSE, "Pause UziMouse"));
+        assert!(has_item(ID_TOGGLE_FOLLOW, "Follow Moved Window: ON"));
         assert!(has_item(ID_TOGGLE_REMOTE, "Web Interface: ON"));
         assert!(has_item(ID_PIN_DISPLAY, "Pairing PIN: 821957 (Copy)"));
         assert!(has_item(ID_RESET_PIN, "Reset Pairing PIN"));
@@ -1695,10 +1766,15 @@ mod tests {
         assert!(has_item(ID_RESTART, "Restart Service"));
         assert!(has_item(ID_STOP, "Stop Service"));
 
-        let rows_off = build_menu_rows(TrayState::Paused, false, "821957", false);
+        let rows_off = build_menu_rows(TrayState::Paused, false, false, "821957", false);
         assert!(rows_off.iter().any(|r| matches!(
             r,
             MenuRow::Item { id, label, .. } if *id == ID_TOGGLE_PAUSE && label == "Resume UziMouse"
+        )));
+        assert!(rows_off.iter().any(|r| matches!(
+            r,
+            MenuRow::Item { id, label, icon, .. }
+            if *id == ID_TOGGLE_FOLLOW && label == "Follow Moved Window: OFF" && *icon == MenuIconKey::FollowOff
         )));
         assert!(rows_off.iter().any(|r| matches!(
             r,

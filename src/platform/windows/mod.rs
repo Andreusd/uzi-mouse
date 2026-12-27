@@ -1,6 +1,7 @@
 //! Windows platform backend (`WH_KEYBOARD_LL` hook, `SendInput` mouse/keyboard,
 //! Per-Monitor V2 DPI-aware layered overlay window, and native Win32 system tray).
 
+pub mod desktop;
 pub mod input;
 pub mod keyboard;
 pub mod mouse;

@@ -11,6 +11,16 @@ pub struct Config {
     pub free_mode: FreeModeConfig,
     pub style: StyleConfig,
     pub remote: RemoteConfig,
+    pub desktop: DesktopConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    /// Bind Win+Ctrl+Shift+Left/Right (Windows) to move the focused window between virtual desktops.
+    pub move_window_hotkeys: bool,
+    /// Switch to the target virtual desktop after moving the focused window (like Fedora/GNOME).
+    pub follow_moved_window: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +129,16 @@ impl Default for Config {
             free_mode: FreeModeConfig::default(),
             style: StyleConfig::default(),
             remote: RemoteConfig::default(),
+            desktop: DesktopConfig::default(),
+        }
+    }
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            move_window_hotkeys: true,
+            follow_moved_window: true,
         }
     }
 }
@@ -126,7 +146,7 @@ impl Default for Config {
 impl Default for RemoteConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             bind: "0.0.0.0".to_string(),
             port: 8787,
             tls: true,
@@ -280,6 +300,18 @@ impl Config {
         Ok(target)
     }
 
+    /// Persists `[desktop] follow_moved_window = <bool>` into `config.toml` so tray toggles survive restarts.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn save_follow_moved_window(path: Option<&Path>, follow: bool) -> Result<PathBuf> {
+        let target = path
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::default_path);
+        let mut cfg = Self::load_or_default(Some(&target))?;
+        cfg.desktop.follow_moved_window = follow;
+        Self::write_config(&target, &cfg)?;
+        Ok(target)
+    }
+
     fn write_config(target: &Path, cfg: &Config) -> Result<()> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
@@ -326,6 +358,26 @@ mod tests {
         Config::save_free_base_speed(Some(&path), 1100.0).expect("save speed");
         let loaded = Config::load_or_default(Some(&path)).expect("reload");
         assert!((loaded.free_mode.base_speed_px_per_sec - 1100.0).abs() < 1e-6);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn persists_follow_moved_window_in_config_file() {
+        let path = std::env::temp_dir().join(format!(
+            "uzimouse_desktop_test_{}.toml",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+
+        Config::save_follow_moved_window(Some(&path), false).expect("save follow=false");
+        let loaded = Config::load_or_default(Some(&path)).expect("reload");
+        assert!(!loaded.desktop.follow_moved_window);
+        assert!(loaded.desktop.move_window_hotkeys);
+
+        Config::save_follow_moved_window(Some(&path), true).expect("save follow=true");
+        let loaded = Config::load_or_default(Some(&path)).expect("reload");
+        assert!(loaded.desktop.follow_moved_window);
 
         let _ = fs::remove_file(&path);
     }
