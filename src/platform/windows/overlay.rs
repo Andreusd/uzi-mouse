@@ -1,6 +1,9 @@
 use crate::config::StyleConfig;
 use crate::core::free_mode::FreeOverlayState;
-use crate::core::geometry::{DesktopLayout, Monitor, Point, Rect};
+use crate::core::geometry::{
+    BarDock, DesktopLayout, Monitor, Point, Rect, BAR_FREE_ENTER_PAD_X, BAR_FREE_ENTER_PAD_Y,
+    BAR_FREE_LEAVE_PAD_X, BAR_FREE_LEAVE_PAD_Y, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y,
+};
 use crate::core::grid::{GridAction, GridOverlayState, GridStage};
 use crate::core::keys::KeyboardLayout;
 use crate::platform::windows::input::detect_windows_keyboard_layout;
@@ -26,13 +29,16 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, MONITORINFOF_PRIMARY, MSG, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_DESTROY, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST,
+    MONITORINFOF_PRIMARY, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    ULW_ALPHA, WM_APP, WM_DESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_OVERLAY: u32 = WM_APP + 1;
+const TIMER_FREE_TRACK: usize = 1;
+const FREE_TRACK_INTERVAL_MS: u32 = 33;
 
 enum OverlayCmd {
     ShowGrid {
@@ -354,9 +360,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                             let _ = reply.send(res);
                         }
                         OverlayCmd::Hide => {
+                            st.renderer.stop_free_tracking(hwnd);
                             ShowWindow(hwnd, SW_HIDE);
                         }
                         OverlayCmd::Shutdown => {
+                            st.renderer.stop_free_tracking(hwnd);
                             ShowWindow(hwnd, SW_HIDE);
                             should_quit = true;
                         }
@@ -368,7 +376,24 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             0
         }
+        WM_TIMER => {
+            if wparam == TIMER_FREE_TRACK {
+                OVERLAY_STATE.with(|slot| {
+                    let mut borrow = slot.borrow_mut();
+                    if let Some(st) = borrow.as_mut() {
+                        st.renderer.tick_free_position(hwnd);
+                    }
+                });
+            }
+            0
+        }
         WM_DESTROY => {
+            OVERLAY_STATE.with(|slot| {
+                let mut borrow = slot.borrow_mut();
+                if let Some(st) = borrow.as_mut() {
+                    st.renderer.stop_free_tracking(hwnd);
+                }
+            });
             PostQuitMessage(0);
             0
         }
@@ -459,10 +484,23 @@ impl Drop for DibSurface {
     }
 }
 
+struct FreeOverlayCache {
+    state: FreeOverlayState,
+    monitor_index: usize,
+    monitor_rect: Rect,
+    scale: f64,
+    box_w: i32,
+    box_h: i32,
+    dock: BarDock,
+    last_pos: (i32, i32),
+}
+
 struct OverlayRenderer {
     main_dib: Option<DibSurface>,
     text_dib: Option<DibSurface>,
     fonts: HashMap<i32, HFONT>,
+    free_cache: Option<FreeOverlayCache>,
+    free_timer_active: bool,
 }
 
 impl OverlayRenderer {
@@ -471,7 +509,28 @@ impl OverlayRenderer {
             main_dib: None,
             text_dib: None,
             fonts: HashMap::new(),
+            free_cache: None,
+            free_timer_active: false,
         }
+    }
+
+    fn start_free_tracking(&mut self, hwnd: HWND) {
+        if !self.free_timer_active && !hwnd.is_null() {
+            unsafe {
+                SetTimer(hwnd, TIMER_FREE_TRACK, FREE_TRACK_INTERVAL_MS, None);
+            }
+            self.free_timer_active = true;
+        }
+    }
+
+    fn stop_free_tracking(&mut self, hwnd: HWND) {
+        if self.free_timer_active && !hwnd.is_null() {
+            unsafe {
+                KillTimer(hwnd, TIMER_FREE_TRACK);
+            }
+            self.free_timer_active = false;
+        }
+        self.free_cache = None;
     }
 
     fn ensure_main_dib(&mut self, w: i32, h: i32) -> Result<&mut DibSurface> {
@@ -694,6 +753,7 @@ impl OverlayRenderer {
         state: &GridOverlayState,
         style: &StyleConfig,
     ) -> Result<()> {
+        self.stop_free_tracking(hwnd);
         let x0 = state.monitor_rect.x.round() as i32;
         let y0 = state.monitor_rect.y.round() as i32;
         let w = state.monitor_rect.width.round().max(1.0) as i32;
@@ -834,8 +894,17 @@ impl OverlayRenderer {
             }
         }
 
-        // 6. Action badge centered at top of monitor
-        self.draw_action_badge(w, state.action, is_subgrid, dpi_scale);
+        // 6. Action badge centered at top (or bottom if selected Step-1 cell is close to it)
+        let selected_cell = match state.stage {
+            GridStage::Subgrid { col, row, .. } => Some(Rect::new(
+                col as f64 * cell_w,
+                row as f64 * cell_h,
+                cell_w,
+                cell_h,
+            )),
+            GridStage::Main { .. } => None,
+        };
+        self.draw_action_badge(w, h, state.action, is_subgrid, dpi_scale, selected_cell);
 
         let dib = self.main_dib.as_ref().unwrap();
         present_layered(hwnd, x0, y0, dib)
@@ -844,9 +913,11 @@ impl OverlayRenderer {
     fn draw_action_badge(
         &mut self,
         surface_w: i32,
+        surface_h: i32,
         action: GridAction,
         is_subgrid: bool,
         scale: f64,
+        selected_cell: Option<Rect>,
     ) {
         let (action_text, border_col) = match action {
             GridAction::LeftClick => ("LEFT CLICK", [0.25, 0.62, 1.0, 0.92]),
@@ -868,8 +939,22 @@ impl OverlayRenderer {
         let pad_y = (7.0 * scale).round() as i32;
         let box_w = tw + pad_x * 2;
         let box_h = th + pad_y * 2;
+        let edge_margin = (14.0 * scale).round() as i32;
         let bx = (surface_w - box_w) / 2;
-        let by = (14.0 * scale).round() as i32;
+        let top_bar = Rect::new(bx as f64, edge_margin as f64, box_w as f64, box_h as f64);
+        let dock = match selected_cell {
+            Some(cell) => BarDock::for_target_rect(
+                top_bar,
+                cell,
+                BAR_GRID_DODGE_PAD_X * scale,
+                BAR_GRID_DODGE_PAD_Y * scale,
+            ),
+            None => BarDock::Top,
+        };
+        let by = match dock {
+            BarDock::Top => edge_margin,
+            BarDock::Bottom => (surface_h - box_h - edge_margin).max(edge_margin),
+        };
         let radius = (8.0 * scale).round() as i32;
         let border_w = (1.5 * scale).round().max(1.0) as i32;
 
@@ -941,10 +1026,134 @@ impl OverlayRenderer {
             false,
         );
 
+        let edge_margin = (14.0 * scale).round();
+        let top_bar = Rect::new(
+            (mon.rect.width - box_w as f64) * 0.5,
+            edge_margin,
+            box_w as f64,
+            box_h as f64,
+        );
+        let prev_dock = match &self.free_cache {
+            Some(cache) if cache.monitor_index == mon.index => cache.dock,
+            _ => BarDock::Top,
+        };
+        let local_ptr = Point {
+            x: ptr.x - mon.rect.x,
+            y: ptr.y - mon.rect.y,
+        };
+        let dock = BarDock::for_pointer(
+            prev_dock,
+            top_bar,
+            local_ptr,
+            BAR_FREE_ENTER_PAD_X * scale,
+            BAR_FREE_ENTER_PAD_Y * scale,
+            BAR_FREE_LEAVE_PAD_X * scale,
+            BAR_FREE_LEAVE_PAD_Y * scale,
+        );
+
         let px = (mon.rect.x + (mon.rect.width - box_w as f64) * 0.5).round() as i32;
-        let py = (mon.rect.y + 14.0 * scale).round() as i32;
+        let local_y = match dock {
+            BarDock::Top => edge_margin,
+            BarDock::Bottom => (mon.rect.height - box_h as f64 - edge_margin).max(edge_margin),
+        };
+        let py = (mon.rect.y + local_y).round() as i32;
         let dib = self.main_dib.as_ref().unwrap();
-        present_layered(hwnd, px, py, dib)
+        present_layered(hwnd, px, py, dib)?;
+
+        self.free_cache = Some(FreeOverlayCache {
+            state: state.clone(),
+            monitor_index: mon.index,
+            monitor_rect: mon.rect,
+            scale,
+            box_w,
+            box_h,
+            dock,
+            last_pos: (px, py),
+        });
+        self.start_free_tracking(hwnd);
+        Ok(())
+    }
+
+    fn tick_free_position(&mut self, hwnd: HWND) {
+        let Some(cache) = self.free_cache.as_ref() else {
+            return;
+        };
+        let Ok(ptr) = query_cursor_pos() else {
+            return;
+        };
+
+        let (mon_index, mon_rect, scale, monitor_changed) = if cache.monitor_rect.contains(ptr) {
+            (cache.monitor_index, cache.monitor_rect, cache.scale, false)
+        } else {
+            let layout = query_monitors().unwrap_or_else(|_| DesktopLayout::fallback());
+            let mon_idx = layout.monitor_for_point(ptr);
+            let mon = layout
+                .get(mon_idx)
+                .cloned()
+                .unwrap_or_else(|| DesktopLayout::fallback().monitors.remove(0));
+            let new_scale = (mon.rect.height / 1080.0).clamp(0.85, 2.5);
+            let changed = mon.index != cache.monitor_index;
+            if changed && (new_scale - cache.scale).abs() > 0.01 {
+                let state = cache.state.clone();
+                let _ = self.render_free(hwnd, &state);
+                return;
+            }
+            (mon.index, mon.rect, new_scale, changed)
+        };
+
+        let cache = self.free_cache.as_mut().unwrap();
+        let current_dock = if monitor_changed {
+            BarDock::Top
+        } else {
+            cache.dock
+        };
+        let edge_margin = (14.0 * scale).round();
+        let top_bar = Rect::new(
+            (mon_rect.width - cache.box_w as f64) * 0.5,
+            edge_margin,
+            cache.box_w as f64,
+            cache.box_h as f64,
+        );
+        let local_ptr = Point {
+            x: ptr.x - mon_rect.x,
+            y: ptr.y - mon_rect.y,
+        };
+        let next_dock = BarDock::for_pointer(
+            current_dock,
+            top_bar,
+            local_ptr,
+            BAR_FREE_ENTER_PAD_X * scale,
+            BAR_FREE_ENTER_PAD_Y * scale,
+            BAR_FREE_LEAVE_PAD_X * scale,
+            BAR_FREE_LEAVE_PAD_Y * scale,
+        );
+
+        let px = (mon_rect.x + (mon_rect.width - cache.box_w as f64) * 0.5).round() as i32;
+        let local_y = match next_dock {
+            BarDock::Top => edge_margin,
+            BarDock::Bottom => (mon_rect.height - cache.box_h as f64 - edge_margin).max(edge_margin),
+        };
+        let py = (mon_rect.y + local_y).round() as i32;
+
+        cache.monitor_index = mon_index;
+        cache.monitor_rect = mon_rect;
+        cache.scale = scale;
+        cache.dock = next_dock;
+
+        if (px, py) != cache.last_pos {
+            cache.last_pos = (px, py);
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    px,
+                    py,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+        }
     }
 }
 

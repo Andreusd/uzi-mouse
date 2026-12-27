@@ -15,6 +15,7 @@
 
 import Cairo from "cairo";
 import Gio from "gi://Gio";
+import GLib from "gi://GLib";
 import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
@@ -23,6 +24,16 @@ const BUS_NAME = "org.uzimouse.Overlay";
 const OBJECT_PATH = "/org/uzimouse/Overlay";
 const INTERFACE_NAME = "org.uzimouse.Overlay";
 const INTERFACE_VERSION = 1;
+
+// Bar auto-docking margins (logical pixels, matching src/core/geometry.rs)
+const EDGE_MARGIN = 12;
+const GRID_DODGE_PAD_X = 64;
+const GRID_DODGE_PAD_Y = 56;
+const FREE_ENTER_PAD_X = 64;
+const FREE_ENTER_PAD_Y = 64;
+const FREE_LEAVE_PAD_X = 112;
+const FREE_LEAVE_PAD_Y = 112;
+const FREE_TRACK_INTERVAL_MS = 33;
 
 const INTERFACE_XML = `
 <node>
@@ -54,6 +65,11 @@ export default class UziMouseOverlayExtension extends Extension {
   _gridArea = null;
   _freePill = null;
   _gridPayload = null;
+  _freeTrackTimerId = 0;
+  _freeDock = "top";
+  _freeMonitorIdx = -1;
+  _freeLastX = null;
+  _freeLastY = null;
 
   enable() {
     this._gridArea = new St.DrawingArea({
@@ -98,6 +114,7 @@ export default class UziMouseOverlayExtension extends Extension {
   }
 
   disable() {
+    this._stopFreeTracker();
     if (this._busNameId) {
       Gio.bus_unown_name(this._busNameId);
       this._busNameId = 0;
@@ -159,6 +176,7 @@ export default class UziMouseOverlayExtension extends Extension {
       if (this._freePill) {
         this._freePill.hide();
       }
+      this._stopFreeTracker();
       if (this._gridArea) {
         this._gridArea.set_position(Math.round(rect.x), Math.round(rect.y));
         this._gridArea.set_size(
@@ -214,17 +232,13 @@ export default class UziMouseOverlayExtension extends Extension {
             "font-weight: 700;"
         );
 
-        const monIdx = global.display.get_current_monitor();
-        const geom = global.display.get_monitor_geometry(monIdx);
         this._freePill.show();
         Main.layoutManager.uiGroup.set_child_above_sibling(
           this._freePill,
           null
         );
-        const [, natW] = this._freePill.get_preferred_width(-1);
-        const px = Math.round(geom.x + (geom.width - natW) / 2);
-        const py = Math.round(geom.y + 12);
-        this._freePill.set_position(px, py);
+        this._updateFreePillPosition(true);
+        this._startFreeTracker();
       }
     } catch (e) {
       console.error(`uzimouse ShowFree error: ${e}`);
@@ -232,12 +246,131 @@ export default class UziMouseOverlayExtension extends Extension {
   }
 
   Hide() {
+    this._stopFreeTracker();
     this._gridPayload = null;
     if (this._gridArea) {
       this._gridArea.hide();
     }
     if (this._freePill) {
       this._freePill.hide();
+    }
+  }
+
+  // --- Auto-Dock Helpers & Free-Mode Pointer Tracker ---
+
+  _rectExpanded(r, padX, padY) {
+    return {
+      x: r.x - padX,
+      y: r.y - padY,
+      width: Math.max(0, r.width + padX * 2),
+      height: Math.max(0, r.height + padY * 2),
+    };
+  }
+
+  _rectIntersects(a, b) {
+    return (
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y
+    );
+  }
+
+  _rectContains(r, px, py) {
+    return px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height;
+  }
+
+  _shouldDockBottomForRect(topBar, targetRect) {
+    if (!targetRect) {
+      return false;
+    }
+    const zone = this._rectExpanded(topBar, GRID_DODGE_PAD_X, GRID_DODGE_PAD_Y);
+    return this._rectIntersects(zone, targetRect);
+  }
+
+  _nextFreeDock(currentDock, topBar, localX, localY) {
+    if (currentDock === "bottom") {
+      const leaveZone = this._rectExpanded(
+        topBar,
+        FREE_LEAVE_PAD_X,
+        FREE_LEAVE_PAD_Y
+      );
+      return this._rectContains(leaveZone, localX, localY) ? "bottom" : "top";
+    }
+    const enterZone = this._rectExpanded(
+      topBar,
+      FREE_ENTER_PAD_X,
+      FREE_ENTER_PAD_Y
+    );
+    return this._rectContains(enterZone, localX, localY) ? "bottom" : "top";
+  }
+
+  _startFreeTracker() {
+    if (this._freeTrackTimerId) {
+      return;
+    }
+    this._freeTrackTimerId = GLib.timeout_add(
+      GLib.PRIORITY_DEFAULT,
+      FREE_TRACK_INTERVAL_MS,
+      () => {
+        if (!this._freePill || !this._freePill.visible) {
+          this._freeTrackTimerId = 0;
+          return GLib.SOURCE_REMOVE;
+        }
+        this._updateFreePillPosition(false);
+        return GLib.SOURCE_CONTINUE;
+      }
+    );
+  }
+
+  _stopFreeTracker() {
+    if (this._freeTrackTimerId) {
+      GLib.Source.remove(this._freeTrackTimerId);
+      this._freeTrackTimerId = 0;
+    }
+    this._freeDock = "top";
+    this._freeMonitorIdx = -1;
+    this._freeLastX = null;
+    this._freeLastY = null;
+  }
+
+  _updateFreePillPosition(force) {
+    if (!this._freePill || !this._freePill.visible) {
+      return;
+    }
+    const [ptrX, ptrY] = global.get_pointer();
+    const monIdx = global.display.get_current_monitor();
+    const geom = global.display.get_monitor_geometry(monIdx);
+
+    if (monIdx !== this._freeMonitorIdx) {
+      this._freeMonitorIdx = monIdx;
+      this._freeDock = "top";
+    }
+
+    const [, natW] = this._freePill.get_preferred_width(-1);
+    const [, natH] = this._freePill.get_preferred_height(natW);
+
+    const topBar = {
+      x: (geom.width - natW) / 2,
+      y: EDGE_MARGIN,
+      width: natW,
+      height: natH,
+    };
+    const localX = ptrX - geom.x;
+    const localY = ptrY - geom.y;
+    this._freeDock = this._nextFreeDock(this._freeDock, topBar, localX, localY);
+
+    const px = Math.round(geom.x + (geom.width - natW) / 2);
+    const localYTarget =
+      this._freeDock === "bottom"
+        ? Math.max(EDGE_MARGIN, geom.height - natH - EDGE_MARGIN)
+        : EDGE_MARGIN;
+    const py = Math.round(geom.y + localYTarget);
+
+    if (force || px !== this._freeLastX || py !== this._freeLastY) {
+      this._freeLastX = px;
+      this._freeLastY = py;
+      this._freePill.set_position(px, py);
     }
   }
 
@@ -377,8 +510,16 @@ export default class UziMouseOverlayExtension extends Extension {
       }
     }
 
-    // 6. Action badge in top-right corner of monitor
-    this._drawActionBadge(cr, w, state.action, isSubgrid);
+    // 6. Action badge centered at top (or bottom if selected Step-1 cell is close to it)
+    const selectedCellRect = isSubgrid
+      ? {
+          x: state.stage.col * cellW,
+          y: state.stage.row * cellH,
+          width: cellW,
+          height: cellH,
+        }
+      : null;
+    this._drawActionBadge(cr, w, h, state.action, isSubgrid, selectedCellRect);
 
     cr.$dispose();
   }
@@ -398,7 +539,7 @@ export default class UziMouseOverlayExtension extends Extension {
     cr.showText(text);
   }
 
-  _drawActionBadge(cr, surfaceW, action, isSubgrid) {
+  _drawActionBadge(cr, surfaceW, surfaceH, action, isSubgrid, selectedCellRect) {
     const labels = {
       left_click: "LEFT CLICK",
       right_click: "RIGHT CLICK",
@@ -430,7 +571,11 @@ export default class UziMouseOverlayExtension extends Extension {
     const boxW = ext.width + padX * 2;
     const boxH = ext.height + padY * 2;
     const bx = (surfaceW - boxW) / 2;
-    const by = 12;
+    const topBar = { x: bx, y: EDGE_MARGIN, width: boxW, height: boxH };
+    const dockBottom = this._shouldDockBottomForRect(topBar, selectedCellRect);
+    const by = dockBottom
+      ? Math.max(EDGE_MARGIN, surfaceH - boxH - EDGE_MARGIN)
+      : EDGE_MARGIN;
 
     cr.setSourceRGBA(0.05, 0.07, 0.12, 0.86);
     cr.rectangle(bx, by, boxW, boxH);
