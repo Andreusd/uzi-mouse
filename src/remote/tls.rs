@@ -46,6 +46,22 @@ pub fn local_hostname() -> String {
     }
 }
 
+/// Returns the lowercase mDNS hostname (`<hostname>.local`) when a real hostname is configured,
+/// providing a stable LAN URL that survives DHCP IP changes and matches our TLS certificate SANs.
+pub fn mdns_host() -> Option<String> {
+    let raw = local_hostname();
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".local") {
+        Some(lower)
+    } else {
+        Some(format!("{lower}.local"))
+    }
+}
+
 /// Ensures a local ECDSA P-256 self-signed TLS certificate exists and loads it into `rustls::ServerConfig`.
 pub fn load_or_generate_tls_config() -> Result<Arc<ServerConfig>> {
     let dir = tls_dir();

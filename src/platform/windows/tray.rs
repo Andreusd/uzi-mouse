@@ -1802,7 +1802,7 @@ mod tests {
             TrayState::Ready,
             true,
             true,
-            "https://192.168.0.21:8787",
+            "https://andreusd-yoga.local:8003",
             "821957",
             true,
         );
@@ -1831,7 +1831,7 @@ mod tests {
             TrayState::Paused,
             false,
             false,
-            "https://192.168.0.21:8787",
+            "https://andreusd-yoga.local:8003",
             "821957",
             false,
         );

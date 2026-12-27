@@ -350,11 +350,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     let scheme = if remote_cfg.tls { "https" } else { "http" };
     let resolve_lan_label = || -> String {
-        format!(
-            "{scheme}://{}:{}",
-            detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string()),
-            remote_cfg.port
-        )
+        let host = remote::tls::mdns_host()
+            .or_else(detect_lan_ip)
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("{scheme}://{host}:{}", remote_cfg.port)
     };
     let current_pin_display = || -> String {
         if remote_cfg.require_pin {
@@ -815,11 +814,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     let scheme = if remote_cfg.tls { "https" } else { "http" };
     let resolve_lan_label = || -> String {
-        format!(
-            "{scheme}://{}:{}",
-            detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string()),
-            remote_cfg.port
-        )
+        let host = remote::tls::mdns_host()
+            .or_else(detect_lan_ip)
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("{scheme}://{host}:{}", remote_cfg.port)
     };
     let current_pin_display = || -> String {
         if remote_cfg.require_pin {

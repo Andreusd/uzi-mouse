@@ -35,8 +35,8 @@ Automatically detects your active keyboard layout (`layout = "auto"` — support
 - **PageUp / W** & **PageDown / S**: scroll up / down (`Q` / `E`: horizontal scroll)
 - **Escape** or **Left Ctrl** tap: exit Free mode
 
-### LAN Phone Remote (`https://<your-lan-ip>:8787`)
-Open `https://<your-lan-ip>:8787` (or `https://<hostname>.local:8787`) from your phone on the same Wi-Fi (accept the local self-signed TLS cert once, then enter the 6-digit Pairing PIN shown in the tray menu or `uzimouse check` — remembered on your phone):
+### LAN Phone Remote (`https://<your-lan-ip>:8003`)
+Open `https://<your-lan-ip>:8003` (or `https://<hostname>.local:8003`) from your phone on the same Wi-Fi (accept the local self-signed TLS cert once, then enter the 6-digit Pairing PIN shown in the tray menu or `uzimouse check` — remembered on your phone):
 - **Encrypted & Authenticated:** Auto-generated local ECDSA P-256 TLS 1.3 (`https://` + `wss://`) and one-time 6-digit PIN pairing with rate limiting + `Reset Pairing PIN` revocation in the tray menu.
 - **`🔒 Password` Mode:** Masked `<input type="password">` (disables phone keyboard learning) that sends `type_secret` strictly via `uinput` keystrokes — **never** touches `wl-copy` or clipboard history, and supports US-Intl dead keys (`'`, `"`, `` ` ``, `~`, `^`).
 - **Multi-touch Trackpad:** 1-finger move (with acceleration & speed toggle), 1-finger tap (Left click), double-tap & hold (Drag), 2-finger tap (Right click), 2-finger scroll, plus a **1-thumb vertical scroll rail** on the right edge.
@@ -60,9 +60,9 @@ Open `https://<your-lan-ip>:8787` (or `https://<hostname>.local:8787`) from your
    ```powershell
    .\scripts\install.ps1 -Autostart -StartNow
    ```
-2. *(Optional, for LAN Phone Remote on port `8787`)* Allow inbound TCP `8787` on your Private network in an elevated PowerShell (or pass `-AddFirewallRule` to `install.ps1`):
+2. *(Optional, for LAN Phone Remote on port `8003`)* Allow inbound TCP `8003` on your Private network in an elevated PowerShell (or pass `-AddFirewallRule` to `install.ps1`):
    ```powershell
-   New-NetFirewallRule -DisplayName "UziMouse LAN Remote" -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private -Action Allow
+   New-NetFirewallRule -DisplayName "UziMouse LAN Remote" -Direction Inbound -Protocol TCP -LocalPort 8003 -Profile Private -Action Allow
    ```
 
 ## Installation (Fedora / GNOME Wayland)

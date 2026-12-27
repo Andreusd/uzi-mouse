@@ -148,7 +148,7 @@ impl Default for RemoteConfig {
         Self {
             enabled: false,
             bind: "0.0.0.0".to_string(),
-            port: 8787,
+            port: 8003,
             tls: true,
             require_pin: true,
             us_intl_dead_keys: true,
