@@ -38,26 +38,6 @@ impl Rect {
             && p.y < self.y + self.height
     }
 
-    /// Returns a rectangle expanded symmetrically by `pad_x` horizontally and `pad_y` vertically.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub fn expanded(&self, pad_x: f64, pad_y: f64) -> Rect {
-        Rect {
-            x: self.x - pad_x,
-            y: self.y - pad_y,
-            width: (self.width + pad_x * 2.0).max(0.0),
-            height: (self.height + pad_y * 2.0).max(0.0),
-        }
-    }
-
-    /// Returns `true` if `self` and `other` have a non-empty area overlap.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub fn intersects(&self, other: Rect) -> bool {
-        self.x < other.x + other.width
-            && self.x + self.width > other.x
-            && self.y < other.y + other.height
-            && self.y + self.height > other.y
-    }
-
     /// Returns the sub-rectangle at `(col, row)` when subdividing this rect into `cols x rows`.
     pub fn cell(&self, cols: usize, rows: usize, col: usize, row: usize) -> Rect {
         let cell_w = self.width / (cols.max(1) as f64);
@@ -140,19 +120,10 @@ impl DesktopLayout {
     }
 }
 
-/// Default proximity margins (logical pixels at 1× scale) for auto-docking the overlay header bar.
+/// Small vertical hysteresis margin (logical pixels at 1× scale) around the configured top-zone
+/// threshold so hovering right on the boundary never flickers the Free-mode header.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_GRID_DODGE_PAD_X: f64 = 64.0;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_GRID_DODGE_PAD_Y: f64 = 56.0;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_FREE_ENTER_PAD_X: f64 = 64.0;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_FREE_ENTER_PAD_Y: f64 = 64.0;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_FREE_LEAVE_PAD_X: f64 = 112.0;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub const BAR_FREE_LEAVE_PAD_Y: f64 = 112.0;
+pub const BAR_DOCK_HYSTERESIS_Y: f64 = 20.0;
 
 /// Vertical dock position of the overlay header/status bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,40 +135,75 @@ pub enum BarDock {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl BarDock {
-    /// Chooses `Bottom` when `target` (e.g., the Step-1 selected Grid cell) overlaps or lies
-    /// within `(pad_x, pad_y)` of `top_bar`.
-    pub fn for_target_rect(top_bar: Rect, target: Rect, pad_x: f64, pad_y: f64) -> Self {
-        if top_bar.expanded(pad_x, pad_y).intersects(target) {
+    /// Chooses `Bottom` when `target` (e.g., the Step-1 selected Grid cell) lies in the top
+    /// `top_ratio` fraction (`0.0..=1.0`) of the monitor (Y-axis only; X position is ignored).
+    pub fn for_target_rect(monitor_height: f64, target: Rect, top_ratio: f64) -> Self {
+        let ratio = top_ratio.clamp(0.0, 1.0);
+        if ratio <= 0.0 {
+            return Self::Top;
+        }
+        if ratio >= 1.0 {
+            return Self::Bottom;
+        }
+        if target.center().y < monitor_height * ratio {
             Self::Bottom
         } else {
             Self::Top
         }
     }
 
-    /// Updates dock position for a live Free-mode pointer with hysteresis so hovering near the
-    /// boundary never flickers between `Top` and `Bottom`.
+    /// Initial dock for a pointer in monitor-local coordinates: `Bottom` when in the top
+    /// `top_ratio` fraction (`0.0..=1.0`) of the monitor, `Top` otherwise (Y-axis only).
+    pub fn initial_for_pointer(monitor_height: f64, local_y: f64, top_ratio: f64) -> Self {
+        let ratio = top_ratio.clamp(0.0, 1.0);
+        if ratio <= 0.0 {
+            return Self::Top;
+        }
+        if ratio >= 1.0 {
+            return Self::Bottom;
+        }
+        if local_y < monitor_height * ratio {
+            Self::Bottom
+        } else {
+            Self::Top
+        }
+    }
+
+    /// Updates dock position for a live Free-mode pointer using only the Y axis relative to the
+    /// configured top `top_ratio` fraction of the monitor, with a small vertical hysteresis band
+    /// so hovering on the boundary never flickers between `Top` and `Bottom`.
     pub fn for_pointer(
         current: Self,
-        top_bar: Rect,
-        pointer: Point,
-        enter_pad_x: f64,
-        enter_pad_y: f64,
-        leave_pad_x: f64,
-        leave_pad_y: f64,
+        monitor_height: f64,
+        local_y: f64,
+        top_ratio: f64,
+        hysteresis_y: f64,
     ) -> Self {
+        let ratio = top_ratio.clamp(0.0, 1.0);
+        if ratio <= 0.0 {
+            return Self::Top;
+        }
+        if ratio >= 1.0 {
+            return Self::Bottom;
+        }
+        let threshold = monitor_height * ratio;
+        let h = hysteresis_y
+            .max(0.0)
+            .min(threshold * 0.5)
+            .min((monitor_height - threshold) * 0.5);
         match current {
             Self::Top => {
-                if top_bar.expanded(enter_pad_x, enter_pad_y).contains(pointer) {
+                if local_y < threshold - h {
                     Self::Bottom
                 } else {
                     Self::Top
                 }
             }
             Self::Bottom => {
-                if top_bar.expanded(leave_pad_x, leave_pad_y).contains(pointer) {
-                    Self::Bottom
-                } else {
+                if local_y >= threshold + h {
                     Self::Top
+                } else {
+                    Self::Bottom
                 }
             }
         }
@@ -237,76 +243,66 @@ mod tests {
     }
 
     #[test]
-    fn grid_bar_docks_bottom_when_selected_cell_is_near_top_bar() {
+    fn grid_bar_docks_bottom_when_selected_cell_is_in_top_zone() {
         let mon = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-        // Centered top bar (~640x32 at y=12)
-        let top_bar = Rect::new(640.0, 12.0, 640.0, 32.0);
+        let ratio = 0.25; // top 25% = 270px
 
-        // Center top cell (col 4, row 0) overlaps top bar -> Bottom
-        let overlap_cell = mon.cell(10, 30, 4, 0);
-        assert_eq!(
-            BarDock::for_target_rect(top_bar, overlap_cell, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y),
-            BarDock::Bottom
-        );
+        // Top-left corner (col 0, row 0: center y=18 < 270) -> Bottom (X ignored)
+        let top_left = mon.cell(10, 30, 0, 0);
+        assert_eq!(BarDock::for_target_rect(mon.height, top_left, ratio), BarDock::Bottom);
 
-        // Row 2 under bar (y = 72..108, within 56px below bar bottom y=44) -> Bottom
-        let close_below = mon.cell(10, 30, 5, 2);
-        assert_eq!(
-            BarDock::for_target_rect(top_bar, close_below, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y),
-            BarDock::Bottom
-        );
+        // Row 6 (y=216..252, center=234 < 270) -> Bottom
+        let row6 = mon.cell(10, 30, 9, 6);
+        assert_eq!(BarDock::for_target_rect(mon.height, row6, ratio), BarDock::Bottom);
 
-        // Adjacent column to the left of bar (col 2: x=384..576 -> 64px from x=640) at row 0 ->
-        // Wait: 576 is exactly on the boundary (640 - 64 = 576), col 3 (576..768) is clearly inside.
-        let near_side = mon.cell(10, 30, 3, 1);
-        assert_eq!(
-            BarDock::for_target_rect(top_bar, near_side, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y),
-            BarDock::Bottom
-        );
+        // Row 7 (y=252..288, center=270 >= 270) -> Top
+        let row7 = mon.cell(10, 30, 5, 7);
+        assert_eq!(BarDock::for_target_rect(mon.height, row7, ratio), BarDock::Top);
 
-        // Far top-left corner (col 0, row 0: x=0..192) -> stays Top
-        let far_corner = mon.cell(10, 30, 0, 0);
-        assert_eq!(
-            BarDock::for_target_rect(top_bar, far_corner, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y),
-            BarDock::Top
-        );
-
-        // Mid-screen cell directly under center (col 5, row 10: y=360..396) -> stays Top
-        let mid_cell = mon.cell(10, 30, 5, 10);
-        assert_eq!(
-            BarDock::for_target_rect(top_bar, mid_cell, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y),
-            BarDock::Top
-        );
+        // Ratio 0.0 -> always Top; ratio 1.0 -> always Bottom
+        assert_eq!(BarDock::for_target_rect(mon.height, top_left, 0.0), BarDock::Top);
+        assert_eq!(BarDock::for_target_rect(mon.height, row7, 1.0), BarDock::Bottom);
     }
 
     #[test]
-    fn free_bar_docks_bottom_with_hysteresis() {
-        let top_bar = Rect::new(640.0, 12.0, 640.0, 32.0);
-        let eval = |cur, x, y| {
-            BarDock::for_pointer(
-                cur,
-                top_bar,
-                Point { x, y },
-                BAR_FREE_ENTER_PAD_X,
-                BAR_FREE_ENTER_PAD_Y,
-                BAR_FREE_LEAVE_PAD_X,
-                BAR_FREE_LEAVE_PAD_Y,
-            )
-        };
+    fn free_bar_docks_bottom_in_top_zone_with_y_only_hysteresis() {
+        let mon_h = 1080.0;
+        let ratio = 0.25; // threshold = 270.0, hysteresis = 20.0 -> enter < 250, leave >= 290
 
-        // Far away -> stays Top
-        assert_eq!(eval(BarDock::Top, 960.0, 500.0), BarDock::Top);
-        // Top-left corner far from centered bar -> stays Top
-        assert_eq!(eval(BarDock::Top, 20.0, 15.0), BarDock::Top);
-        // Enters proximity zone (y=100 <= 44+64=108) -> moves to Bottom
-        assert_eq!(eval(BarDock::Top, 960.0, 100.0), BarDock::Bottom);
-        // Moves slightly down into hysteresis band (y=130, between 108 and 44+112=156) -> stays Bottom
-        assert_eq!(eval(BarDock::Bottom, 960.0, 130.0), BarDock::Bottom);
-        // Same point when approaching from Top -> stays Top (confirms hysteresis)
-        assert_eq!(eval(BarDock::Top, 960.0, 130.0), BarDock::Top);
-        // Moves clearly below hysteresis band (y=170 > 156) -> returns to Top
-        assert_eq!(eval(BarDock::Bottom, 960.0, 170.0), BarDock::Top);
-        // Moves horizontally out of leave zone while still near top edge -> returns to Top
-        assert_eq!(eval(BarDock::Bottom, 400.0, 20.0), BarDock::Top);
+        // Initial dock depends strictly on top 25% threshold
+        assert_eq!(BarDock::initial_for_pointer(mon_h, 100.0, ratio), BarDock::Bottom);
+        assert_eq!(BarDock::initial_for_pointer(mon_h, 269.0, ratio), BarDock::Bottom);
+        assert_eq!(BarDock::initial_for_pointer(mon_h, 270.0, ratio), BarDock::Top);
+        assert_eq!(BarDock::initial_for_pointer(mon_h, 900.0, ratio), BarDock::Top);
+
+        // Moving up across 25% boundary: stays Top in hysteresis band (255), flips Bottom at 245
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Top, mon_h, 255.0, ratio, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Top
+        );
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Top, mon_h, 245.0, ratio, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Bottom
+        );
+
+        // Moving down across 25% boundary: stays Bottom in hysteresis band (285), flips Top at 295
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Bottom, mon_h, 285.0, ratio, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Bottom
+        );
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Bottom, mon_h, 295.0, ratio, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Top
+        );
+
+        // Edge ratios: 0% always Top, 100% always Bottom
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Bottom, mon_h, 10.0, 0.0, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Top
+        );
+        assert_eq!(
+            BarDock::for_pointer(BarDock::Top, mon_h, 1000.0, 1.0, BAR_DOCK_HYSTERESIS_Y),
+            BarDock::Bottom
+        );
     }
 }

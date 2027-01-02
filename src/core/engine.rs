@@ -239,7 +239,8 @@ impl AppEngine {
         let active_layout = KeyboardLayout::from_config_str(&self.cfg.grid.layout)
             .unwrap_or_else(|| overlay.query_keyboard_layout());
         let engine = FreeModeEngine::new(self.cfg.free_mode.clone(), active_layout);
-        let state = engine.overlay_state();
+        let mut state = engine.overlay_state();
+        state.header_dodge_top_percent = self.cfg.style.header_dodge_top_percent;
         self.free = Some(engine);
         self.mode = AppMode::Free;
         self.last_activity = now;
@@ -341,6 +342,7 @@ impl AppEngine {
         mouse: &mut dyn MouseBackend,
         overlay: &mut dyn OverlayBackend,
     ) -> GrabTransition {
+        let header_dodge_top_percent = self.cfg.style.header_dodge_top_percent;
         let Some(free) = &mut self.free else {
             self.mode = AppMode::Idle;
             return GrabTransition::Ungrab;
@@ -355,7 +357,8 @@ impl AppEngine {
             FreeAction::None => {
                 if ev.code.is_shift() || ev.code.is_alt() {
                     self.last_activity = ev.timestamp;
-                    let state = free.overlay_state();
+                    let mut state = free.overlay_state();
+                    state.header_dodge_top_percent = header_dodge_top_percent;
                     let _ = overlay.show_free(&state);
                 }
                 GrabTransition::None
@@ -380,7 +383,8 @@ impl AppEngine {
                     warn!("Failed to press {:?}: {err:#}", btn);
                 }
                 if still_dragging != prev_dragging {
-                    let state = free.overlay_state();
+                    let mut state = free.overlay_state();
+                    state.header_dodge_top_percent = header_dodge_top_percent;
                     let _ = overlay.show_free(&state);
                 }
                 GrabTransition::None
@@ -398,7 +402,8 @@ impl AppEngine {
                     return GrabTransition::Ungrab;
                 }
                 if still_dragging != prev_dragging {
-                    let state = free.overlay_state();
+                    let mut state = free.overlay_state();
+                    state.header_dodge_top_percent = header_dodge_top_percent;
                     let _ = overlay.show_free(&state);
                 }
                 GrabTransition::None
@@ -414,7 +419,8 @@ impl AppEngine {
                 self.last_activity = ev.timestamp;
                 self.cfg.free_mode.base_speed_px_per_sec = new_speed;
                 self.free_speed_dirty = true;
-                let state = free.overlay_state();
+                let mut state = free.overlay_state();
+                state.header_dodge_top_percent = header_dodge_top_percent;
                 let _ = overlay.show_free(&state);
                 GrabTransition::None
             }

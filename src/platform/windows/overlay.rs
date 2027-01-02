@@ -1,8 +1,7 @@
 use crate::config::StyleConfig;
 use crate::core::free_mode::FreeOverlayState;
 use crate::core::geometry::{
-    BarDock, DesktopLayout, Monitor, Point, Rect, BAR_FREE_ENTER_PAD_X, BAR_FREE_ENTER_PAD_Y,
-    BAR_FREE_LEAVE_PAD_X, BAR_FREE_LEAVE_PAD_Y, BAR_GRID_DODGE_PAD_X, BAR_GRID_DODGE_PAD_Y,
+    BarDock, DesktopLayout, Monitor, Point, Rect, BAR_DOCK_HYSTERESIS_Y,
 };
 use crate::core::grid::{GridAction, GridOverlayState, GridStage};
 use crate::core::keys::KeyboardLayout;
@@ -904,7 +903,15 @@ impl OverlayRenderer {
             )),
             GridStage::Main { .. } => None,
         };
-        self.draw_action_badge(w, h, state.action, is_subgrid, dpi_scale, selected_cell);
+        self.draw_action_badge(
+            w,
+            h,
+            state.action,
+            is_subgrid,
+            dpi_scale,
+            selected_cell,
+            style.header_dodge_top_ratio(),
+        );
 
         let dib = self.main_dib.as_ref().unwrap();
         present_layered(hwnd, x0, y0, dib)
@@ -918,6 +925,7 @@ impl OverlayRenderer {
         is_subgrid: bool,
         scale: f64,
         selected_cell: Option<Rect>,
+        dodge_top_ratio: f64,
     ) {
         let (action_text, border_col) = match action {
             GridAction::LeftClick => ("LEFT CLICK", [0.25, 0.62, 1.0, 0.92]),
@@ -941,14 +949,8 @@ impl OverlayRenderer {
         let box_h = th + pad_y * 2;
         let edge_margin = (14.0 * scale).round() as i32;
         let bx = (surface_w - box_w) / 2;
-        let top_bar = Rect::new(bx as f64, edge_margin as f64, box_w as f64, box_h as f64);
         let dock = match selected_cell {
-            Some(cell) => BarDock::for_target_rect(
-                top_bar,
-                cell,
-                BAR_GRID_DODGE_PAD_X * scale,
-                BAR_GRID_DODGE_PAD_Y * scale,
-            ),
+            Some(cell) => BarDock::for_target_rect(surface_h as f64, cell, dodge_top_ratio),
             None => BarDock::Top,
         };
         let by = match dock {
@@ -1027,29 +1029,18 @@ impl OverlayRenderer {
         );
 
         let edge_margin = (14.0 * scale).round();
-        let top_bar = Rect::new(
-            (mon.rect.width - box_w as f64) * 0.5,
-            edge_margin,
-            box_w as f64,
-            box_h as f64,
-        );
-        let prev_dock = match &self.free_cache {
-            Some(cache) if cache.monitor_index == mon.index => cache.dock,
-            _ => BarDock::Top,
+        let local_y_ptr = ptr.y - mon.rect.y;
+        let dodge_top_ratio = (state.header_dodge_top_percent / 100.0).clamp(0.0, 1.0);
+        let dock = match &self.free_cache {
+            Some(cache) if cache.monitor_index == mon.index => BarDock::for_pointer(
+                cache.dock,
+                mon.rect.height,
+                local_y_ptr,
+                dodge_top_ratio,
+                BAR_DOCK_HYSTERESIS_Y * scale,
+            ),
+            _ => BarDock::initial_for_pointer(mon.rect.height, local_y_ptr, dodge_top_ratio),
         };
-        let local_ptr = Point {
-            x: ptr.x - mon.rect.x,
-            y: ptr.y - mon.rect.y,
-        };
-        let dock = BarDock::for_pointer(
-            prev_dock,
-            top_bar,
-            local_ptr,
-            BAR_FREE_ENTER_PAD_X * scale,
-            BAR_FREE_ENTER_PAD_Y * scale,
-            BAR_FREE_LEAVE_PAD_X * scale,
-            BAR_FREE_LEAVE_PAD_Y * scale,
-        );
 
         let px = (mon.rect.x + (mon.rect.width - box_w as f64) * 0.5).round() as i32;
         let local_y = match dock {
@@ -1102,31 +1093,20 @@ impl OverlayRenderer {
         };
 
         let cache = self.free_cache.as_mut().unwrap();
-        let current_dock = if monitor_changed {
-            BarDock::Top
-        } else {
-            cache.dock
-        };
         let edge_margin = (14.0 * scale).round();
-        let top_bar = Rect::new(
-            (mon_rect.width - cache.box_w as f64) * 0.5,
-            edge_margin,
-            cache.box_w as f64,
-            cache.box_h as f64,
-        );
-        let local_ptr = Point {
-            x: ptr.x - mon_rect.x,
-            y: ptr.y - mon_rect.y,
+        let local_y_ptr = ptr.y - mon_rect.y;
+        let dodge_top_ratio = (cache.state.header_dodge_top_percent / 100.0).clamp(0.0, 1.0);
+        let next_dock = if monitor_changed {
+            BarDock::initial_for_pointer(mon_rect.height, local_y_ptr, dodge_top_ratio)
+        } else {
+            BarDock::for_pointer(
+                cache.dock,
+                mon_rect.height,
+                local_y_ptr,
+                dodge_top_ratio,
+                BAR_DOCK_HYSTERESIS_Y * scale,
+            )
         };
-        let next_dock = BarDock::for_pointer(
-            current_dock,
-            top_bar,
-            local_ptr,
-            BAR_FREE_ENTER_PAD_X * scale,
-            BAR_FREE_ENTER_PAD_Y * scale,
-            BAR_FREE_LEAVE_PAD_X * scale,
-            BAR_FREE_LEAVE_PAD_Y * scale,
-        );
 
         let px = (mon_rect.x + (mon_rect.width - cache.box_w as f64) * 0.5).round() as i32;
         let local_y = match next_dock {

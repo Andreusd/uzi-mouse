@@ -27,12 +27,8 @@ const INTERFACE_VERSION = 1;
 
 // Bar auto-docking margins (logical pixels, matching src/core/geometry.rs)
 const EDGE_MARGIN = 12;
-const GRID_DODGE_PAD_X = 64;
-const GRID_DODGE_PAD_Y = 56;
-const FREE_ENTER_PAD_X = 64;
-const FREE_ENTER_PAD_Y = 64;
-const FREE_LEAVE_PAD_X = 112;
-const FREE_LEAVE_PAD_Y = 112;
+const DOCK_HYSTERESIS_Y = 20;
+const DEFAULT_DODGE_TOP_PERCENT = 25;
 const FREE_TRACK_INTERVAL_MS = 33;
 
 const INTERFACE_XML = `
@@ -67,6 +63,7 @@ export default class UziMouseOverlayExtension extends Extension {
   _gridPayload = null;
   _freeTrackTimerId = 0;
   _freeDock = "top";
+  _freeDodgeTopRatio = DEFAULT_DODGE_TOP_PERCENT / 100;
   _freeMonitorIdx = -1;
   _freeLastX = null;
   _freeLastY = null;
@@ -204,6 +201,12 @@ export default class UziMouseOverlayExtension extends Extension {
       this._gridPayload = null;
 
       if (this._freePill) {
+        const pct =
+          typeof state.header_dodge_top_percent === "number"
+            ? state.header_dodge_top_percent
+            : DEFAULT_DODGE_TOP_PERCENT;
+        this._freeDodgeTopRatio = Math.max(0, Math.min(1, pct / 100));
+
         const speedPx =
           typeof state.base_speed_px_per_sec === "number"
             ? ` [${Math.round(state.base_speed_px_per_sec)} px/s]`
@@ -258,51 +261,49 @@ export default class UziMouseOverlayExtension extends Extension {
 
   // --- Auto-Dock Helpers & Free-Mode Pointer Tracker ---
 
-  _rectExpanded(r, padX, padY) {
-    return {
-      x: r.x - padX,
-      y: r.y - padY,
-      width: Math.max(0, r.width + padX * 2),
-      height: Math.max(0, r.height + padY * 2),
-    };
-  }
-
-  _rectIntersects(a, b) {
-    return (
-      a.x < b.x + b.width &&
-      a.x + a.width > b.x &&
-      a.y < b.y + b.height &&
-      a.y + a.height > b.y
-    );
-  }
-
-  _rectContains(r, px, py) {
-    return px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height;
-  }
-
-  _shouldDockBottomForRect(topBar, targetRect) {
+  _shouldDockBottomForRect(surfaceH, targetRect, topRatio) {
     if (!targetRect) {
       return false;
     }
-    const zone = this._rectExpanded(topBar, GRID_DODGE_PAD_X, GRID_DODGE_PAD_Y);
-    return this._rectIntersects(zone, targetRect);
+    const ratio = Math.max(0, Math.min(1, topRatio));
+    if (ratio <= 0) {
+      return false;
+    }
+    if (ratio >= 1) {
+      return true;
+    }
+    return targetRect.y + targetRect.height * 0.5 < surfaceH * ratio;
   }
 
-  _nextFreeDock(currentDock, topBar, localX, localY) {
-    if (currentDock === "bottom") {
-      const leaveZone = this._rectExpanded(
-        topBar,
-        FREE_LEAVE_PAD_X,
-        FREE_LEAVE_PAD_Y
-      );
-      return this._rectContains(leaveZone, localX, localY) ? "bottom" : "top";
+  _initialFreeDock(monHeight, localY, topRatio) {
+    const ratio = Math.max(0, Math.min(1, topRatio));
+    if (ratio <= 0) {
+      return "top";
     }
-    const enterZone = this._rectExpanded(
-      topBar,
-      FREE_ENTER_PAD_X,
-      FREE_ENTER_PAD_Y
+    if (ratio >= 1) {
+      return "bottom";
+    }
+    return localY < monHeight * ratio ? "bottom" : "top";
+  }
+
+  _nextFreeDock(currentDock, monHeight, localY, topRatio) {
+    const ratio = Math.max(0, Math.min(1, topRatio));
+    if (ratio <= 0) {
+      return "top";
+    }
+    if (ratio >= 1) {
+      return "bottom";
+    }
+    const threshold = monHeight * ratio;
+    const h = Math.min(
+      DOCK_HYSTERESIS_Y,
+      threshold * 0.5,
+      (monHeight - threshold) * 0.5
     );
-    return this._rectContains(enterZone, localX, localY) ? "bottom" : "top";
+    if (currentDock === "bottom") {
+      return localY >= threshold + h ? "top" : "bottom";
+    }
+    return localY < threshold - h ? "bottom" : "top";
   }
 
   _startFreeTracker() {
@@ -338,27 +339,29 @@ export default class UziMouseOverlayExtension extends Extension {
     if (!this._freePill || !this._freePill.visible) {
       return;
     }
-    const [ptrX, ptrY] = global.get_pointer();
+    const [, ptrY] = global.get_pointer();
     const monIdx = global.display.get_current_monitor();
     const geom = global.display.get_monitor_geometry(monIdx);
+    const localY = ptrY - geom.y;
 
     if (monIdx !== this._freeMonitorIdx) {
       this._freeMonitorIdx = monIdx;
-      this._freeDock = "top";
+      this._freeDock = this._initialFreeDock(
+        geom.height,
+        localY,
+        this._freeDodgeTopRatio
+      );
+    } else {
+      this._freeDock = this._nextFreeDock(
+        this._freeDock,
+        geom.height,
+        localY,
+        this._freeDodgeTopRatio
+      );
     }
 
     const [, natW] = this._freePill.get_preferred_width(-1);
     const [, natH] = this._freePill.get_preferred_height(natW);
-
-    const topBar = {
-      x: (geom.width - natW) / 2,
-      y: EDGE_MARGIN,
-      width: natW,
-      height: natH,
-    };
-    const localX = ptrX - geom.x;
-    const localY = ptrY - geom.y;
-    this._freeDock = this._nextFreeDock(this._freeDock, topBar, localX, localY);
 
     const px = Math.round(geom.x + (geom.width - natW) / 2);
     const localYTarget =
@@ -519,7 +522,19 @@ export default class UziMouseOverlayExtension extends Extension {
           height: cellH,
         }
       : null;
-    this._drawActionBadge(cr, w, h, state.action, isSubgrid, selectedCellRect);
+    const dodgePct =
+      typeof style.header_dodge_top_percent === "number"
+        ? style.header_dodge_top_percent
+        : DEFAULT_DODGE_TOP_PERCENT;
+    this._drawActionBadge(
+      cr,
+      w,
+      h,
+      state.action,
+      isSubgrid,
+      selectedCellRect,
+      dodgePct / 100
+    );
 
     cr.$dispose();
   }
@@ -539,7 +554,15 @@ export default class UziMouseOverlayExtension extends Extension {
     cr.showText(text);
   }
 
-  _drawActionBadge(cr, surfaceW, surfaceH, action, isSubgrid, selectedCellRect) {
+  _drawActionBadge(
+    cr,
+    surfaceW,
+    surfaceH,
+    action,
+    isSubgrid,
+    selectedCellRect,
+    dodgeTopRatio
+  ) {
     const labels = {
       left_click: "LEFT CLICK",
       right_click: "RIGHT CLICK",
@@ -571,8 +594,11 @@ export default class UziMouseOverlayExtension extends Extension {
     const boxW = ext.width + padX * 2;
     const boxH = ext.height + padY * 2;
     const bx = (surfaceW - boxW) / 2;
-    const topBar = { x: bx, y: EDGE_MARGIN, width: boxW, height: boxH };
-    const dockBottom = this._shouldDockBottomForRect(topBar, selectedCellRect);
+    const dockBottom = this._shouldDockBottomForRect(
+      surfaceH,
+      selectedCellRect,
+      dodgeTopRatio
+    );
     const by = dockBottom
       ? Math.max(EDGE_MARGIN, surfaceH - boxH - EDGE_MARGIN)
       : EDGE_MARGIN;

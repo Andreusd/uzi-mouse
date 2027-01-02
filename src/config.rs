@@ -128,6 +128,9 @@ pub struct StyleConfig {
     pub text_rgba: [f64; 4],
     /// Dimmed text RGBA (non-selected columns).
     pub dimmed_text_rgba: [f64; 4],
+    /// Percentage of monitor height from the top (0..=100) where the floating header moves
+    /// to the bottom (Y-axis only). Default: 25.0 (top 25%). Set to 0 to keep always at top.
+    pub header_dodge_top_percent: f64,
 }
 
 impl Default for Config {
@@ -214,7 +217,16 @@ impl Default for StyleConfig {
             subgrid_line_rgba: [0.45, 0.80, 1.0, 0.72],
             text_rgba: [1.0, 1.0, 1.0, 0.95],
             dimmed_text_rgba: [1.0, 1.0, 1.0, 0.22],
+            header_dodge_top_percent: 25.0,
         }
+    }
+}
+
+impl StyleConfig {
+    /// Returns `header_dodge_top_percent` normalized to `[0.0, 1.0]`.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn header_dodge_top_ratio(&self) -> f64 {
+        (self.header_dodge_top_percent / 100.0).clamp(0.0, 1.0)
     }
 }
 

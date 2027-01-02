@@ -12,6 +12,7 @@ pub struct FreeOverlayState {
     pub dragging: bool,
     pub speed_mode: String,
     pub base_speed_px_per_sec: f64,
+    pub header_dodge_top_percent: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +89,7 @@ impl FreeModeEngine {
             dragging: self.is_dragging(),
             speed_mode: speed_mode.to_string(),
             base_speed_px_per_sec: self.cfg.base_speed_px_per_sec,
+            header_dodge_top_percent: 25.0,
         }
     }
 
