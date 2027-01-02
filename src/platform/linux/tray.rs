@@ -83,6 +83,7 @@ pub enum TrayCommand {
 
 enum TrayUpdate {
     State(TrayState),
+    Hint(String),
     Remote {
         enabled: bool,
         url: String,
@@ -94,6 +95,7 @@ enum TrayUpdate {
 
 struct SharedTrayState {
     state: TrayState,
+    hint_label: String,
     autostart_enabled: bool,
     remote_enabled: bool,
     remote_url: String,
@@ -187,12 +189,13 @@ struct DBusMenu {
 
 impl DBusMenu {
     fn build_root_layout(&self) -> (u32, MenuItemTuple) {
-        let (state, autostart, remote_on, remote_url, remote_pin, rev) = self
+        let (state, hint_label, autostart, remote_on, remote_url, remote_pin, rev) = self
             .shared
             .lock()
             .map(|s| {
                 (
                     s.state,
+                    s.hint_label.clone(),
                     s.autostart_enabled,
                     s.remote_enabled,
                     s.remote_url.clone(),
@@ -200,7 +203,15 @@ impl DBusMenu {
                     s.revision,
                 )
             })
-            .unwrap_or((TrayState::Ready, false, false, String::new(), String::new(), 1));
+            .unwrap_or((
+                TrayState::Ready,
+                "LShift+LCtrl: Grid · LCtrl+LShift: Free".to_string(),
+                false,
+                false,
+                String::new(),
+                String::new(),
+                1,
+            ));
 
         let pause_label = if state == TrayState::Paused {
             "▶️ Resume UziMouse"
@@ -208,6 +219,7 @@ impl DBusMenu {
             "⏸️ Pause UziMouse"
         };
 
+        let hint_text = format!("    ⌨️ {hint_label}");
         let mut children = vec![
             menu_item(
                 ID_HEADER,
@@ -216,7 +228,7 @@ impl DBusMenu {
                 false,
             ),
             menu_item(ID_STATUS, state.status_label(), false, false),
-            menu_item(ID_HINT, "    ⌨️ Shift: Grid · Ctrl: Free", false, false),
+            menu_item(ID_HINT, &hint_text, false, false),
             menu_item(ID_SEP_1, "", false, true),
             menu_item(ID_TOGGLE_PAUSE, pause_label, true, false),
             menu_item(ID_SEP_WEB, "", false, true),
@@ -272,6 +284,7 @@ impl DBusMenu {
     fn props_for_id(
         id: i32,
         state: TrayState,
+        hint_label: &str,
         autostart: bool,
         remote_on: bool,
         remote_url: &str,
@@ -298,9 +311,9 @@ impl DBusMenu {
             ID_HINT => {
                 props.insert(
                     "label".to_string(),
-                    OwnedValue::from(zbus::zvariant::Str::from(
-                        "    ⌨️ Shift: Grid · Ctrl: Free",
-                    )),
+                    OwnedValue::from(zbus::zvariant::Str::from(format!(
+                        "    ⌨️ {hint_label}"
+                    ))),
                 );
                 props.insert("enabled".to_string(), OwnedValue::from(false));
             }
@@ -477,12 +490,13 @@ impl DBusMenu {
         if parent_id == 0 {
             return self.build_root_layout();
         }
-        let (state, autostart, remote_on, remote_url, remote_pin, rev) = self
+        let (state, hint_label, autostart, remote_on, remote_url, remote_pin, rev) = self
             .shared
             .lock()
             .map(|s| {
                 (
                     s.state,
+                    s.hint_label.clone(),
                     s.autostart_enabled,
                     s.remote_enabled,
                     s.remote_url.clone(),
@@ -490,10 +504,19 @@ impl DBusMenu {
                     s.revision,
                 )
             })
-            .unwrap_or((TrayState::Ready, false, false, String::new(), String::new(), 1));
+            .unwrap_or((
+                TrayState::Ready,
+                "LShift+LCtrl: Grid · LCtrl+LShift: Free".to_string(),
+                false,
+                false,
+                String::new(),
+                String::new(),
+                1,
+            ));
         let props = Self::props_for_id(
             parent_id,
             state,
+            &hint_label,
             autostart,
             remote_on,
             &remote_url,
@@ -508,24 +531,40 @@ impl DBusMenu {
         ids: Vec<i32>,
         _property_names: Vec<String>,
     ) -> Vec<(i32, HashMap<String, OwnedValue>)> {
-        let (state, autostart, remote_on, remote_url, remote_pin) = self
+        let (state, hint_label, autostart, remote_on, remote_url, remote_pin) = self
             .shared
             .lock()
             .map(|s| {
                 (
                     s.state,
+                    s.hint_label.clone(),
                     s.autostart_enabled,
                     s.remote_enabled,
                     s.remote_url.clone(),
                     s.remote_pin.clone(),
                 )
             })
-            .unwrap_or((TrayState::Ready, false, false, String::new(), String::new()));
+            .unwrap_or((
+                TrayState::Ready,
+                "LShift+LCtrl: Grid · LCtrl+LShift: Free".to_string(),
+                false,
+                false,
+                String::new(),
+                String::new(),
+            ));
 
         ids.into_iter()
             .filter_map(|id| {
-                Self::props_for_id(id, state, autostart, remote_on, &remote_url, &remote_pin)
-                    .map(|p| (id, p))
+                Self::props_for_id(
+                    id,
+                    state,
+                    &hint_label,
+                    autostart,
+                    remote_on,
+                    &remote_url,
+                    &remote_pin,
+                )
+                .map(|p| (id, p))
             })
             .collect()
     }
@@ -742,6 +781,7 @@ impl TrayHandle {
 
         let shared = Arc::new(Mutex::new(SharedTrayState {
             state: TrayState::Ready,
+            hint_label: "LShift+LCtrl: Grid · LCtrl+LShift: Free".to_string(),
             autostart_enabled,
             remote_enabled: false,
             remote_url: String::new(),
@@ -774,6 +814,10 @@ impl TrayHandle {
             self.last_state = state;
             let _ = self.update_tx.send(TrayUpdate::State(state));
         }
+    }
+
+    pub fn set_trigger_hint(&mut self, hint: String) {
+        let _ = self.update_tx.send(TrayUpdate::Hint(hint));
     }
 
     pub fn set_remote_status(&mut self, enabled: bool, url: String, pin: String) {
@@ -834,6 +878,21 @@ fn run_tray_thread(
     while let Ok(msg) = update_rx.recv() {
         match msg {
             TrayUpdate::Shutdown => break,
+            TrayUpdate::Hint(hint) => {
+                let rev = {
+                    let mut guard = match shared.lock() {
+                        Ok(g) => g,
+                        Err(_) => continue,
+                    };
+                    guard.hint_label = hint;
+                    guard.revision = guard.revision.wrapping_add(1).max(1);
+                    guard.revision
+                };
+                let menu_ctx = menu_iface.signal_emitter();
+                block_on(async {
+                    let _ = DBusMenu::layout_updated(menu_ctx, rev, 0).await;
+                });
+            }
             TrayUpdate::Remote { enabled, url, pin } => {
                 let rev = {
                     let mut guard = match shared.lock() {

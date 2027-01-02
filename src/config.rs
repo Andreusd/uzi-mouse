@@ -61,8 +61,17 @@ pub struct RemoteActionDef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
-    /// Max press-to-release duration (ms) for a standalone Shift/Ctrl tap.
+    /// Max press-to-release duration (ms) for a single-key trigger tap (e.g. "ShiftLeft").
     pub tap_threshold_ms: u64,
+    /// Max press-to-release duration (ms) for a multi-key chord trigger (e.g. "ShiftLeft+ControlLeft").
+    pub chord_threshold_ms: u64,
+    /// Ordered key or chord to open 2-step Grid mode.
+    /// Supports any key or ordered chord separated by `+` (e.g. "ShiftLeft+ControlLeft",
+    /// "ShiftLeft", "Ctrl+Alt", "AltLeft+G", "CapsLock"). Set to "" or "none" to disable.
+    pub grid_trigger: String,
+    /// Ordered key or chord to toggle Free mode (e.g. "ControlLeft+ShiftLeft", "ControlLeft").
+    /// Set to "" or "none" to disable.
+    pub free_trigger: String,
     /// Fail-safe inactivity timeout (seconds) to automatically exit Grid/Free mode and ungrab.
     /// Set to 0 to disable.
     pub active_timeout_secs: u64,
@@ -161,6 +170,9 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             tap_threshold_ms: 250,
+            chord_threshold_ms: 400,
+            grid_trigger: "ShiftLeft+ControlLeft".to_string(),
+            free_trigger: "ControlLeft+ShiftLeft".to_string(),
             active_timeout_secs: 12,
         }
     }

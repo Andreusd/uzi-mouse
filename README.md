@@ -6,13 +6,13 @@ Designed with a platform-independent core engine (`src/core/`) and native OS bac
 
 ## Controls
 
-### Global Triggers (Single Tap)
-- **Left Shift** (quick tap) → Open **2-Step Grid** on the monitor where the mouse currently is.
-- **Left Ctrl** (quick tap) → Enter **Free Mode** (arrow-key cursor movement).
+### Global Triggers (Ordered Chord — Configurable)
+- **Left Shift → Left Ctrl** (press `Left Shift`, then `Left Ctrl`, release both) → Open **2-Step Grid** on the monitor where the mouse currently is.
+- **Left Ctrl → Left Shift** (press `Left Ctrl`, then `Left Shift`, release both) → Toggle **Free Mode** (arrow-key cursor movement).
 
-*(Normal combos like `Shift+A`, `Ctrl+C`, `Ctrl+Shift+T`, or holding Shift/Ctrl never trigger UziMouse.)*
+*(Accidental solo `Ctrl`/`Shift` taps, shortcuts like `Ctrl+Shift+T` / `Win+Ctrl+Shift+Left`, and long holds never trigger UziMouse. Both triggers are fully customizable in `config.toml` under `[general]` — e.g. revert to single-tap `grid_trigger = "ShiftLeft"` / `free_trigger = "ControlLeft"`, or set any ordered key combination like `"Alt+G"` or `"Ctrl+Alt"`.)*
 
-### 2-Step Grid Mode (`Left Shift` tap)
+### 2-Step Grid Mode (`ShiftLeft+ControlLeft`)
 Automatically detects your active keyboard layout (`layout = "auto"` — supports **ABNT2 (`Ç` / `;`)** and **US (`;` / `/`)** dynamically, or set `layout = "abnt2"` / `"us"` in `config.toml`).
 1. **Step 1 (Main Grid):** Type **Column key** (`A–L` + `Ç` on ABNT2 or `;` on US) + **Row key** (`Q–P`, `A–Ç`/`A–;`, `Z–;`/`Z–/`) to select a cell.
 2. **Step 2 (Subgrid):** Type a **Subgrid key** inside the cell → **immediately moves & left-clicks** and closes the overlay.
@@ -23,7 +23,7 @@ Automatically detects your active keyboard layout (`layout = "auto"` — support
    - `Tab`: switch to next monitor.
    - `Escape`: cancel.
 
-### Free Mode (`Left Ctrl` tap)
+### Free Mode (`ControlLeft+ShiftLeft`)
 - **Arrow keys** (`↑ ↓ ← →`): smooth continuous cursor movement
 - **`[` / `]`**: decrease / increase base cursor speed live (also scales Shift/Alt and saves to `config.toml`)
 - Hold **Shift**: fast speed (`2.6x`)
@@ -33,7 +33,7 @@ Automatically detects your active keyboard layout (`layout = "auto"` — support
 - **M**: Middle click
 - **D**: Toggle drag lock (automatically released on exit)
 - **PageUp / W** & **PageDown / S**: scroll up / down (`Q` / `E`: horizontal scroll)
-- **Escape** or **Left Ctrl** tap: exit Free mode
+- **Escape** or **Free trigger** (`Left Ctrl → Left Shift`): exit Free mode (or press **Grid trigger** to switch straight to Grid mode)
 
 ### LAN Phone Remote (`https://<your-lan-ip>:8003`)
 Open `https://<your-lan-ip>:8003` (or `https://<hostname>.local:8003`) from your phone on the same Wi-Fi (accept the local self-signed TLS cert once, then enter the 6-digit Pairing PIN shown in the tray menu or `uzimouse check` — remembered on your phone):
@@ -85,7 +85,18 @@ Open `https://<your-lan-ip>:8003` (or `https://<hostname>.local:8003`) from your
 
 ## Configuration
 
-Generate/edit `~/.config/uzimouse/config.toml`:
+Generate/edit `~/.config/uzimouse/config.toml` (Linux) or `%APPDATA%\uzimouse\config.toml` (Windows):
 ```bash
 uzimouse init-config
 ```
+
+### Customizing Triggers (`[general]`)
+```toml
+[general]
+grid_trigger = "ShiftLeft+ControlLeft" # Default: press Left Shift, then Left Ctrl, release both
+free_trigger = "ControlLeft+ShiftLeft" # Default: press Left Ctrl, then Left Shift, release both
+tap_threshold_ms = 250                 # Max press-to-release ms for single-key triggers
+chord_threshold_ms = 400               # Max press-to-release ms for multi-key chords
+```
+- **Revert to single-tap:** `grid_trigger = "ShiftLeft"`, `free_trigger = "ControlLeft"`
+- **Any custom combination:** supports exact or side-agnostic modifiers (`ShiftLeft`/`LShift`/`Shift`, `ControlLeft`/`LCtrl`/`Ctrl`, `AltLeft`/`LAlt`/`Alt`, `MetaLeft`/`LWin`/`Win`), `CapsLock`, `F1`–`F12`, `Space`, letters, digits, etc., joined with `+` in press order (e.g. `"Ctrl+Alt"`, `"Alt+G"`, `"CapsLock"`). Set to `"none"` or `""` to disable a mode trigger.

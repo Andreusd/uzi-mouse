@@ -113,6 +113,7 @@ pub enum TrayCommand {
 
 enum TrayUpdate {
     State(TrayState),
+    Hint(String),
     FollowWindow(bool),
     Remote {
         enabled: bool,
@@ -228,6 +229,7 @@ impl Drop for TrayIcons {
 
 struct TrayThreadState {
     state: TrayState,
+    hint_label: String,
     follow_window: bool,
     remote_enabled: bool,
     remote_url: String,
@@ -299,6 +301,11 @@ impl TrayHandle {
             let _ = self.update_tx.send(TrayUpdate::State(state));
             self.wake();
         }
+    }
+
+    pub fn set_trigger_hint(&mut self, hint: String) {
+        let _ = self.update_tx.send(TrayUpdate::Hint(hint));
+        self.wake();
     }
 
     pub fn set_follow_window(&mut self, follow: bool) {
@@ -452,6 +459,7 @@ fn run_tray_thread(
     TRAY_STATE.with(|slot| {
         *slot.borrow_mut() = Some(TrayThreadState {
             state: TrayState::Ready,
+            hint_label: "LShift+LCtrl: Grid  •  LCtrl+LShift: Free".to_string(),
             follow_window: true,
             remote_enabled: false,
             remote_url: String::new(),
@@ -531,6 +539,9 @@ unsafe extern "system" fn tray_wnd_proc(
                                 );
                                 Shell_NotifyIconW(NIM_MODIFY, &nid);
                             }
+                        }
+                        TrayUpdate::Hint(hint) => {
+                            st.hint_label = hint;
                         }
                         TrayUpdate::FollowWindow(follow) => {
                             st.follow_window = follow;
@@ -616,6 +627,7 @@ enum MenuRow {
 
 fn build_menu_rows(
     state: TrayState,
+    hint_label: &str,
     follow_window: bool,
     remote_enabled: bool,
     remote_url: &str,
@@ -643,7 +655,7 @@ fn build_menu_rows(
     // 3. Quick controls hint (MFS_ENABLED keeps indigo keyboard icon in full color)
     rows.push(MenuRow::Item {
         id: ID_HINT,
-        label: "Shift: Grid  •  Ctrl: Free".to_string(),
+        label: hint_label.to_string(),
         state: MFS_ENABLED,
         icon: MenuIconKey::Hint,
     });
@@ -780,6 +792,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
         let rows = build_menu_rows(
             st.state,
+            &st.hint_label,
             st.follow_window,
             st.remote_enabled,
             &st.remote_url,
@@ -1814,6 +1827,7 @@ mod tests {
     fn menu_matches_linux_and_uziclaw_standard() {
         let rows = build_menu_rows(
             TrayState::Ready,
+            "LShift+LCtrl: Grid  •  LCtrl+LShift: Free",
             true,
             true,
             "https://andreusd-yoga.local:8003",
@@ -1829,6 +1843,7 @@ mod tests {
 
         assert!(has_item(ID_HEADER, "UziMouse - Keyboard & Remote Control"));
         assert!(has_item(ID_STATUS, "Status: Ready"));
+        assert!(has_item(ID_HINT, "LShift+LCtrl: Grid  •  LCtrl+LShift: Free"));
         assert!(has_item(ID_TOGGLE_PAUSE, "Pause UziMouse"));
         assert!(has_item(ID_TOGGLE_FOLLOW, "Follow Moved Window: ON"));
         assert!(has_item(ID_TOGGLE_REMOTE, "Web Interface: ON"));
@@ -1843,6 +1858,7 @@ mod tests {
 
         let rows_off = build_menu_rows(
             TrayState::Paused,
+            "LShift+LCtrl: Grid  •  LCtrl+LShift: Free",
             false,
             false,
             "https://andreusd-yoga.local:8003",

@@ -22,10 +22,11 @@ use windows_sys::Win32::System::RemoteDesktop::{
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MapVirtualKeyExW, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, VK_BACK,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_NEXT, VK_OEM_1, VK_OEM_102, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
-    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3,
+    VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_NEXT, VK_OEM_1, VK_OEM_102, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6,
+    VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -580,6 +581,19 @@ pub fn map_win32_key(scan_code: u32, vk_code: u32, extended: bool) -> KeyCode {
             0x36 => return KeyCode::ShiftRight,
             0x38 => return KeyCode::AltLeft,
             0x39 => return KeyCode::Space,
+            0x3A => return KeyCode::CapsLock,
+            0x3B => return KeyCode::F1,
+            0x3C => return KeyCode::F2,
+            0x3D => return KeyCode::F3,
+            0x3E => return KeyCode::F4,
+            0x3F => return KeyCode::F5,
+            0x40 => return KeyCode::F6,
+            0x41 => return KeyCode::F7,
+            0x42 => return KeyCode::F8,
+            0x43 => return KeyCode::F9,
+            0x44 => return KeyCode::F10,
+            0x57 => return KeyCode::F11,
+            0x58 => return KeyCode::F12,
 
             // ISO / ABNT2 extra physical keys
             0x56 => return KeyCode::IntlBackslash, // `\` left of Z on ABNT2 (KEY_102ND)
@@ -654,6 +668,19 @@ pub fn map_win32_key(scan_code: u32, vk_code: u32, extended: bool) -> KeyCode {
         x if x == VK_ESCAPE as u32 => KeyCode::Escape,
         x if x == VK_BACK as u32 => KeyCode::Backspace,
         x if x == VK_TAB as u32 => KeyCode::Tab,
+        x if x == VK_CAPITAL as u32 => KeyCode::CapsLock,
+        x if x == VK_F1 as u32 => KeyCode::F1,
+        x if x == VK_F2 as u32 => KeyCode::F2,
+        x if x == VK_F3 as u32 => KeyCode::F3,
+        x if x == VK_F4 as u32 => KeyCode::F4,
+        x if x == VK_F5 as u32 => KeyCode::F5,
+        x if x == VK_F6 as u32 => KeyCode::F6,
+        x if x == VK_F7 as u32 => KeyCode::F7,
+        x if x == VK_F8 as u32 => KeyCode::F8,
+        x if x == VK_F9 as u32 => KeyCode::F9,
+        x if x == VK_F10 as u32 => KeyCode::F10,
+        x if x == VK_F11 as u32 => KeyCode::F11,
+        x if x == VK_F12 as u32 => KeyCode::F12,
 
         x if x == VK_LSHIFT as u32 || x == VK_SHIFT as u32 => KeyCode::ShiftLeft,
         x if x == VK_RSHIFT as u32 => KeyCode::ShiftRight,

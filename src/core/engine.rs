@@ -36,7 +36,7 @@ pub struct AppEngine {
 
 impl AppEngine {
     pub fn new(cfg: Config) -> Self {
-        let tap = TapDetector::new(cfg.general.tap_threshold_ms);
+        let tap = TapDetector::from_config(&cfg.general);
         Self {
             cfg,
             mode: AppMode::Idle,
@@ -48,6 +48,18 @@ impl AppEngine {
             last_activity: Instant::now(),
             free_speed_dirty: false,
         }
+    }
+
+    pub fn grid_trigger_label(&self) -> String {
+        self.tap.grid_label()
+    }
+
+    pub fn free_trigger_label(&self) -> String {
+        self.tap.free_label()
+    }
+
+    pub fn trigger_hint(&self) -> String {
+        self.tap.hint_summary()
     }
 
     /// Returns the updated `free_mode.base_speed_px_per_sec` once after `[` / `]` changes it,
@@ -337,8 +349,9 @@ impl AppEngine {
         let prev_dragging = free.is_dragging();
         let action = free.handle_key(ev.code, ev.state);
         let exit_on_click = free.exit_on_click();
+        let still_dragging = free.is_dragging();
 
-        match action {
+        let transition = match action {
             FreeAction::None => {
                 if ev.code.is_shift() || ev.code.is_alt() {
                     self.last_activity = ev.timestamp;
@@ -366,7 +379,7 @@ impl AppEngine {
                 if let Err(err) = mouse.button_down(btn) {
                     warn!("Failed to press {:?}: {err:#}", btn);
                 }
-                if free.is_dragging() != prev_dragging {
+                if still_dragging != prev_dragging {
                     let state = free.overlay_state();
                     let _ = overlay.show_free(&state);
                 }
@@ -377,14 +390,14 @@ impl AppEngine {
                 if let Err(err) = mouse.button_up(btn) {
                     warn!("Failed to release {:?}: {err:#}", btn);
                 }
-                if exit_on_click && !free.is_dragging() {
+                if exit_on_click && !still_dragging {
                     self.free = None;
                     self.mode = AppMode::Idle;
                     self.tap.reset();
                     let _ = overlay.hide();
                     return GrabTransition::Ungrab;
                 }
-                if free.is_dragging() != prev_dragging {
+                if still_dragging != prev_dragging {
                     let state = free.overlay_state();
                     let _ = overlay.show_free(&state);
                 }
@@ -414,8 +427,39 @@ impl AppEngine {
                 self.mode = AppMode::Idle;
                 self.tap.reset();
                 let _ = overlay.hide();
+                return GrabTransition::Ungrab;
+            }
+        };
+
+        // Allow the configured Free trigger to toggle Free mode off, or the Grid trigger
+        // to switch directly from Free mode into Grid mode.
+        match self.tap.process(ev) {
+            Some(TapTrigger::ToggleFreeMode) => {
+                debug!("Exiting Free mode via configured trigger");
+                if still_dragging {
+                    let _ = mouse.button_up(MouseButton::Left);
+                }
+                self.free = None;
+                self.mode = AppMode::Idle;
+                self.tap.reset();
+                let _ = overlay.hide();
                 GrabTransition::Ungrab
             }
+            Some(TapTrigger::OpenGrid) => {
+                debug!("Switching from Free mode to Grid mode via configured trigger");
+                if still_dragging {
+                    let _ = mouse.button_up(MouseButton::Left);
+                }
+                self.free = None;
+                self.mode = AppMode::Idle;
+                if self.enter_grid(ev.timestamp, overlay) {
+                    GrabTransition::None
+                } else {
+                    let _ = overlay.hide();
+                    GrabTransition::Ungrab
+                }
+            }
+            None => transition,
         }
     }
 }
@@ -491,6 +535,41 @@ mod tests {
         }
     }
 
+    fn trigger_chord(
+        engine: &mut AppEngine,
+        first: KeyCode,
+        second: KeyCode,
+        t0: Instant,
+        mouse: &mut MockMouse,
+        overlay: &mut MockOverlay,
+    ) -> GrabTransition {
+        assert_eq!(
+            engine.handle_key_event(key(first, KeyState::Press, t0), mouse, overlay),
+            GrabTransition::None
+        );
+        assert_eq!(
+            engine.handle_key_event(
+                key(second, KeyState::Press, t0 + Duration::from_millis(25)),
+                mouse,
+                overlay
+            ),
+            GrabTransition::None
+        );
+        assert_eq!(
+            engine.handle_key_event(
+                key(second, KeyState::Release, t0 + Duration::from_millis(60)),
+                mouse,
+                overlay
+            ),
+            GrabTransition::None
+        );
+        engine.handle_key_event(
+            key(first, KeyState::Release, t0 + Duration::from_millis(90)),
+            mouse,
+            overlay,
+        )
+    }
+
     #[test]
     fn grid_never_grabs_when_overlay_is_unavailable() {
         let mut engine = AppEngine::new(Config::default());
@@ -502,12 +581,11 @@ mod tests {
         let t0 = Instant::now();
 
         assert_eq!(
-            engine.handle_key_event(key(KeyCode::ShiftLeft, KeyState::Press, t0), &mut mouse, &mut overlay),
-            GrabTransition::None
-        );
-        assert_eq!(
-            engine.handle_key_event(
-                key(KeyCode::ShiftLeft, KeyState::Release, t0 + Duration::from_millis(50)),
+            trigger_chord(
+                &mut engine,
+                KeyCode::ShiftLeft,
+                KeyCode::ControlLeft,
+                t0,
                 &mut mouse,
                 &mut overlay
             ),
@@ -528,11 +606,13 @@ mod tests {
         };
         let t0 = Instant::now();
 
-        // Enter Free mode
-        engine.handle_key_event(key(KeyCode::ControlLeft, KeyState::Press, t0), &mut mouse, &mut overlay);
+        // Enter Free mode via Ctrl -> Shift
         assert_eq!(
-            engine.handle_key_event(
-                key(KeyCode::ControlLeft, KeyState::Release, t0 + Duration::from_millis(50)),
+            trigger_chord(
+                &mut engine,
+                KeyCode::ControlLeft,
+                KeyCode::ShiftLeft,
+                t0,
                 &mut mouse,
                 &mut overlay
             ),
@@ -542,7 +622,7 @@ mod tests {
 
         // Start drag
         engine.handle_key_event(
-            key(KeyCode::KeyD, KeyState::Press, t0 + Duration::from_millis(100)),
+            key(KeyCode::KeyD, KeyState::Press, t0 + Duration::from_millis(150)),
             &mut mouse,
             &mut overlay,
         );
@@ -567,10 +647,12 @@ mod tests {
         };
         let t0 = Instant::now();
 
-        engine.handle_key_event(key(KeyCode::ShiftLeft, KeyState::Press, t0), &mut mouse, &mut overlay);
         assert_eq!(
-            engine.handle_key_event(
-                key(KeyCode::ShiftLeft, KeyState::Release, t0 + Duration::from_millis(50)),
+            trigger_chord(
+                &mut engine,
+                KeyCode::ShiftLeft,
+                KeyCode::ControlLeft,
+                t0,
                 &mut mouse,
                 &mut overlay
             ),
@@ -580,7 +662,7 @@ mod tests {
 
         assert_eq!(
             engine.handle_key_event(
-                key(KeyCode::MetaLeft, KeyState::Press, t0 + Duration::from_millis(120)),
+                key(KeyCode::MetaLeft, KeyState::Press, t0 + Duration::from_millis(160)),
                 &mut mouse,
                 &mut overlay
             ),
@@ -599,22 +681,109 @@ mod tests {
         };
         let t0 = Instant::now();
 
-        // Enter Free mode
-        engine.handle_key_event(key(KeyCode::ControlLeft, KeyState::Press, t0), &mut mouse, &mut overlay);
-        engine.handle_key_event(
-            key(KeyCode::ControlLeft, KeyState::Release, t0 + Duration::from_millis(50)),
-            &mut mouse,
-            &mut overlay,
+        // Enter Free mode via Ctrl -> Shift
+        assert_eq!(
+            trigger_chord(
+                &mut engine,
+                KeyCode::ControlLeft,
+                KeyCode::ShiftLeft,
+                t0,
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::Grab
         );
         assert_eq!(engine.mode(), AppMode::Free);
 
         // Increase speed via `]` (US layout default in MockOverlay)
         engine.handle_key_event(
-            key(KeyCode::BracketRight, KeyState::Press, t0 + Duration::from_millis(100)),
+            key(KeyCode::BracketRight, KeyState::Press, t0 + Duration::from_millis(150)),
             &mut mouse,
             &mut overlay,
         );
         assert_eq!(engine.take_dirty_free_speed(), Some(800.0));
         assert_eq!(engine.take_dirty_free_speed(), None);
+    }
+
+    #[test]
+    fn free_mode_toggles_off_with_configured_chord_and_switches_to_grid() {
+        let mut engine = AppEngine::new(Config::default());
+        let mut mouse = MockMouse::default();
+        let mut overlay = MockOverlay {
+            fail_grid: false,
+            hidden_count: 0,
+        };
+        let t0 = Instant::now();
+
+        // Enter Free mode via Ctrl -> Shift
+        assert_eq!(
+            trigger_chord(
+                &mut engine,
+                KeyCode::ControlLeft,
+                KeyCode::ShiftLeft,
+                t0,
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::Grab
+        );
+        assert_eq!(engine.mode(), AppMode::Free);
+
+        // Solo Ctrl tap inside Free mode does NOT exit when chord trigger is configured
+        let t1 = t0 + Duration::from_millis(200);
+        engine.handle_key_event(key(KeyCode::ControlLeft, KeyState::Press, t1), &mut mouse, &mut overlay);
+        assert_eq!(
+            engine.handle_key_event(
+                key(KeyCode::ControlLeft, KeyState::Release, t1 + Duration::from_millis(50)),
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::None
+        );
+        assert_eq!(engine.mode(), AppMode::Free);
+
+        // Ctrl -> Shift toggles Free mode off cleanly
+        let t2 = t0 + Duration::from_millis(400);
+        assert_eq!(
+            trigger_chord(
+                &mut engine,
+                KeyCode::ControlLeft,
+                KeyCode::ShiftLeft,
+                t2,
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::Ungrab
+        );
+        assert_eq!(engine.mode(), AppMode::Idle);
+
+        // Re-enter Free mode, then Shift -> Ctrl switches directly to Grid mode
+        let t3 = t0 + Duration::from_millis(700);
+        assert_eq!(
+            trigger_chord(
+                &mut engine,
+                KeyCode::ControlLeft,
+                KeyCode::ShiftLeft,
+                t3,
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::Grab
+        );
+        assert_eq!(engine.mode(), AppMode::Free);
+
+        let t4 = t0 + Duration::from_millis(1000);
+        assert_eq!(
+            trigger_chord(
+                &mut engine,
+                KeyCode::ShiftLeft,
+                KeyCode::ControlLeft,
+                t4,
+                &mut mouse,
+                &mut overlay
+            ),
+            GrabTransition::None
+        );
+        assert_eq!(engine.mode(), AppMode::Grid);
     }
 }

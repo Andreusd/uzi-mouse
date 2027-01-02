@@ -399,6 +399,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     let mut input = EvdevInputHandle::start()?;
     let mut engine = AppEngine::new(cfg);
 
+    if let Some(t) = &mut tray {
+        t.set_trigger_hint(engine.trigger_hint());
+    }
+
     let running = Arc::new(AtomicBool::new(true));
     let r = Arc::clone(&running);
     crate::runtime::runtime().spawn(async move {
@@ -417,7 +421,11 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
         r.store(false, Ordering::SeqCst);
     });
 
-    info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
+    info!(
+        "Ready! {} for 2-step Grid, {} for Free mode.",
+        engine.grid_trigger_label(),
+        engine.free_trigger_label()
+    );
 
     let mut last_tick = Instant::now();
     let mut speed_save = PendingSpeedSave::new();
@@ -621,6 +629,14 @@ fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
             Config::default()
         }
     };
+
+    let detector = core::tap::TapDetector::from_config(&cfg.general);
+    println!(
+        "[OK] Triggers: {} (tap={}ms, chord={}ms)",
+        detector.hint_summary(),
+        cfg.general.tap_threshold_ms,
+        cfg.general.chord_threshold_ms
+    );
 
     let kbds = inspect_keyboards();
     let readable_count = kbds.iter().filter(|k| k.readable).count();
@@ -867,6 +883,10 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
     let mut input = WinInputHandle::start(move_window_hotkeys)?;
     let mut engine = AppEngine::new(cfg);
 
+    if let Some(t) = &mut tray {
+        t.set_trigger_hint(engine.trigger_hint());
+    }
+
     let running = Arc::new(AtomicBool::new(true));
     let r = Arc::clone(&running);
     crate::runtime::runtime().spawn(async move {
@@ -876,10 +896,16 @@ fn run_daemon(cfg_path: Option<&std::path::Path>) -> Result<()> {
 
     if move_window_hotkeys {
         info!(
-            "Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode, Win+Ctrl+Shift+Left/Right to move windows across desktops (follow={follow_moved_window})."
+            "Ready! {} for 2-step Grid, {} for Free mode, Win+Ctrl+Shift+Left/Right to move windows across desktops (follow={follow_moved_window}).",
+            engine.grid_trigger_label(),
+            engine.free_trigger_label()
         );
     } else {
-        info!("Ready! Tap Left Shift for 2-step Grid, tap Left Ctrl for Free mode.");
+        info!(
+            "Ready! {} for 2-step Grid, {} for Free mode.",
+            engine.grid_trigger_label(),
+            engine.free_trigger_label()
+        );
     }
 
     let mut last_tick = Instant::now();
@@ -1109,6 +1135,14 @@ fn run_check(cfg_path: Option<&std::path::Path>) -> Result<()> {
             Config::default()
         }
     };
+
+    let detector = core::tap::TapDetector::from_config(&cfg.general);
+    println!(
+        "[OK] Triggers: {} (tap={}ms, chord={}ms)",
+        detector.hint_summary(),
+        cfg.general.tap_threshold_ms,
+        cfg.general.chord_threshold_ms
+    );
 
     println!();
     match WindowsMouseBackend::new() {

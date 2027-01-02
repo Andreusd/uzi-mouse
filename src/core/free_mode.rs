@@ -40,7 +40,6 @@ pub struct FreeModeEngine {
     alt_held: bool,
     space_held: bool,
     drag_locked: bool,
-    ctrl_pressed_clean: bool,
     acc_x: f64,
     acc_y: f64,
 }
@@ -67,7 +66,6 @@ impl FreeModeEngine {
             alt_held: false,
             space_held: false,
             drag_locked: false,
-            ctrl_pressed_clean: false,
             acc_x: 0.0,
             acc_y: 0.0,
         }
@@ -112,26 +110,6 @@ impl FreeModeEngine {
 
     pub fn handle_key(&mut self, code: KeyCode, state: KeyState) -> FreeAction {
         let is_down = state != KeyState::Release;
-
-        // Track CtrlLeft tap inside Free mode to toggle it off cleanly.
-        if code == KeyCode::ControlLeft {
-            match state {
-                KeyState::Press => {
-                    self.ctrl_pressed_clean = true;
-                    return FreeAction::None;
-                }
-                KeyState::Release => {
-                    if self.ctrl_pressed_clean {
-                        self.ctrl_pressed_clean = false;
-                        return self.exit();
-                    }
-                    return FreeAction::None;
-                }
-                KeyState::Repeat => return FreeAction::None,
-            }
-        } else if state == KeyState::Press {
-            self.ctrl_pressed_clean = false;
-        }
 
         // Spacebar: tap = left-click, hold + arrows = left-button drag!
         if code == KeyCode::Space {
